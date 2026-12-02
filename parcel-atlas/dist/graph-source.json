@@ -1,0 +1,15 @@
+{
+  "bbox": [
+    12.925,
+    77.555,
+    13.014,
+    77.652
+  ],
+  "source": "\u00c2\u00a9 OpenStreetMap contributors",
+  "license": "ODbL 1.0",
+  "licenseUrl": "https://www.openstreetmap.org/copyright",
+  "snapshot": "2026-12-01T00:40:01Z",
+  "sourceUrl": "https://download.openstreetmap.fr/extracts/asia/india/karnataka.osm.pbf",
+  "sourceSHA256": "2c2c987d7d1e61b76b689bc2d63b7943d486a8646d4a4a3c4379f3025b64d587",
+  "notes": "Central Bengaluru teaching extent, public road classes only. Largest strongly connected component. One-way tags respected; turn restrictions and live conditions omitted. Directional segment lengths use unsimplified geometry. Area polygons are contextual."
+}

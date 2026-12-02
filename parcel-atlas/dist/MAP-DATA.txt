@@ -1,0 +1,41 @@
+Bengaluru street network and contextual polygons
+
+Copyright OpenStreetMap contributors. The OpenStreetMap data and the
+derived Bengaluru database in graph.json are available under ODbL 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+
+Distributor: OpenStreetMap France
+Source: https://download.openstreetmap.fr/extracts/asia/india/karnataka.osm.pbf
+Replication timestamp: 2026-12-01T00:40:01Z
+Source SHA-256: 2c2c987d7d1e61b76b689bc2d63b7943d486a8646d4a4a3c4379f3025b64d587
+Distributed graph.json SHA-256: ad77e8f4a103cf04caaec4e14c4c862dc5b04a92a3503b00faf11e57eef1df04
+
+The teaching extent is the rectangle 12.925–13.014 N, 77.555–77.652 E.
+Locality labels are approximate manual label positions. OSM road ways
+are clipped at the study boundary. Only the largest strongly connected
+component of the selected public-road classes is retained. The model
+excludes private access, service lanes and turn restrictions. See
+tools/build_graph.py in the project source for the exact selection.
+Boundary detours and omitted roads can increase estimated distances.
+
+Lengths in metres include intermediate road bends before display
+generalisation (6 m tolerance). Edge directions follow OSM one-way
+tags, implicit roundabout rules and default motorway directions.
+Park and water polygons are display context, including simplified
+outer rings of multipolygons. They do not affect path costs.
+
+Build verification: 29,445 nodes in one strongly connected component,
+72,747 directed edges, 7,163 edges without a direct reverse edge,
+1,328 green-space polygons and 142 water polygons. A shortest-road
+distance cutoff of 5,000 m at the nearest node to 12.972 N, 77.599 E
+reached 12,548 nodes in this snapshot.
+
+To regenerate from a local extract (Python 3.12):
+    python -m pip install osmium==4.2.0 networkx
+    python tools/build_graph.py /path/to/karnataka.osm.pbf
+
+To create an updated snapshot, choose an unused local filename and add
+--download. The publisher's rolling URL serves the current extract. A
+byte-identical rebuild requires the source SHA-256 above; the classroom
+application already includes the derived snapshot and runs offline.

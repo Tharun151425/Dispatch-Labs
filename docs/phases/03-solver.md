@@ -1,0 +1,5 @@
+# Phase 3 · Optimization and validation
+
+**Build.** Create the directed time/distance matrix, exact route generator, CP-SAT selector, two baselines and budgeted larger-wave mode. Implement a separate validator that reconstructs every selected trip from the graph inputs and checks dispatch delay, assignment uniqueness, distance eligibility, capacity, cumulative handover deadline and return. Save statuses per objective tier.
+
+**Gate.** Reproduce the four-stop oracle in the model document. Add a two-site fixture with one order next to each site and both within range of site A. With sufficient capacity and a loose deadline one hub can serve both. Tighten the deadline below cross-site singleton completion while keeping both local trips feasible and require two active hubs. Fill one site with background work and check the resulting infeasibility reason. Compare tiny exact results to exhaustive assignments and permutations. Exercise a cutoff before proof and confirm the result label accurately describes the evidence.
