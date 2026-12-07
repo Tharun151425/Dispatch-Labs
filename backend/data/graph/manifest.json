@@ -1,0 +1,52 @@
+{
+  "graph_version": "bengaluru-central-ad77e8f4a103",
+  "boundary_version": "central-teaching-extent-v1",
+  "boundary": {
+    "name": "Central Bengaluru teaching extent",
+    "bbox": [
+      12.925,
+      77.555,
+      13.014,
+      77.652
+    ]
+  },
+  "prepared_at": "2026-12-05T05:13:15+00:00",
+  "input": {
+    "path": "graph.json",
+    "osm_snapshot": "2026-12-01T00:40:01Z",
+    "osm_source_url": "https://download.openstreetmap.fr/extracts/asia/india/karnataka.osm.pbf",
+    "osm_source_sha256": "2c2c987d7d1e61b76b689bc2d63b7943d486a8646d4a4a3c4379f3025b64d587"
+  },
+  "attribution": "© OpenStreetMap contributors",
+  "license": "ODbL 1.0",
+  "license_url": "https://www.openstreetmap.org/copyright",
+  "counts": {
+    "nodes": 29445,
+    "directed_edges": 72747,
+    "one_way_edges": 7163,
+    "areas": 1470,
+    "places": 20,
+    "display_polylines": {
+      "minor": 25750,
+      "tertiary": 951,
+      "secondary": 728,
+      "primary": 621,
+      "major": 9
+    }
+  },
+  "files": {
+    "graph.json": {
+      "sha256": "ad77e8f4a103cf04caaec4e14c4c862dc5b04a92a3503b00faf11e57eef1df04",
+      "bytes": 3072840
+    },
+    "basemap.json": {
+      "sha256": "fab1da96289965a721c990a894c208eaf55138243ba575ad6f134b3384c1c32c",
+      "bytes": 1666754
+    },
+    "context.json": {
+      "sha256": "4a1f6adf872cf0149dceeba5814b3cecd58af30333e65c25f05c8cc06ff27b47",
+      "bytes": 3949958
+    }
+  },
+  "notes": "Central Bengaluru teaching extent, public road classes only. Largest strongly connected component. One-way tags respected; turn restrictions and live conditions omitted. Directional segment lengths use unsimplified geometry. Area polygons are contextual."
+}

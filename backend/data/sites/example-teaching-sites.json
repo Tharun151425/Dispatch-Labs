@@ -1,0 +1,22 @@
+[
+  {"name": "Example depot · Richmond Road", "lat": 12.9655, "lon": 77.6012, "role": "warehouse", "verified": true,
+   "publisher": "Dispatch Lab teaching fixture", "source_url": "https://www.openstreetmap.org/#map=17/12.9655/77.6012",
+   "source_date": "2026-12-01", "accuracy_m": 25},
+  {"name": "Example dark store · Indiranagar", "lat": 12.9719, "lon": 77.6412, "role": "dark_store",
+   "publisher": "Dispatch Lab teaching fixture", "source_url": "https://www.openstreetmap.org/#map=17/12.9719/77.6412",
+   "source_date": "2026-12-01", "accuracy_m": 40},
+  {"name": "Example pickup counter · Malleshwaram", "lat": 13.0035, "lon": 77.5705, "role": "pickup_counter",
+   "publisher": "Dispatch Lab teaching fixture", "source_url": "https://www.openstreetmap.org/#map=17/13.0035/77.5705",
+   "source_date": "2026-12-01"},
+  {"name": "Example sort centre · Jayanagar", "lat": 12.9330, "lon": 77.5830, "role": "sort_centre",
+   "publisher": "Dispatch Lab teaching fixture", "source_url": "https://www.openstreetmap.org/#map=17/12.9330/77.5830",
+   "source_date": "2026-12-01", "accuracy_m": 30},
+  {"name": "Example storefront · Frazer Town", "lat": 12.9975, "lon": 77.6150, "role": "storefront",
+   "publisher": "Dispatch Lab teaching fixture", "source_url": "https://www.openstreetmap.org/#map=17/12.9975/77.6150",
+   "source_date": "2026-12-01"},
+  {"name": "Example warehouse · Whitefield (outside study area)", "lat": 12.9698, "lon": 77.7500, "role": "warehouse",
+   "publisher": "Dispatch Lab teaching fixture", "source_url": "https://www.openstreetmap.org/#map=17/12.9698/77.7500",
+   "source_date": "2026-12-01"},
+  {"name": "Example row without a source", "lat": 12.9500, "lon": 77.6000, "role": "warehouse",
+   "publisher": "Dispatch Lab teaching fixture", "source_date": "2026-12-01"}
+]
