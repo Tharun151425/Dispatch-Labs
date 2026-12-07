@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Catchment, Coverage, Hub, NewHub } from '../api';
+import type { Catchment, Coverage, Hub, NewHub, Order } from '../api';
 import { BAND_COLORS, type Pending } from '../map/MapView';
 import { Icon } from './icons';
 
@@ -20,7 +20,16 @@ interface Props {
   onConfirmPlace: (hub: NewHub) => void;
   onCancelPlace: () => void;
   onStartPlacing: () => void;
+  orders: Order[];
+  selectedOrder: Order | null;
+  tab: 'hubs' | 'orders';
+  onTab: (t: 'hubs' | 'orders') => void;
+  onSelectOrder: (id: string | null) => void;
+  onRemoveOrder: (o: Order) => void;
+  onConfirmOrder: (units: number, handover_s: number) => void;
 }
+
+const km = (m: number) => `${(m / 1000).toFixed(1)} km`;
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const delay = (cap: number, booked: number) => Math.ceil(60 + (150 * booked) / cap);
@@ -77,13 +86,6 @@ function HubList({ hubs, coverage, onSelect, onStartPlacing, readOnly }: {
   const maxReach = Math.max(1, ...(coverage?.per_hub.map((r) => r.nodes) ?? [1]));
   return (
     <>
-      <div className="panel-head panel-head--row">
-        <div>
-          <h2>Hubs</h2>
-          <p>Select one to see capacity and road reach.</p>
-        </div>
-        <span className="count-chip">{hubs.length}</span>
-      </div>
       <ul className="hubs">
         {hubs.map((h) => {
           const r = reach.get(h.id);
@@ -172,6 +174,203 @@ function PlaceForm({ pending, busy, onConfirm, onCancel }: { pending: Pending; b
   );
 }
 
+
+/* ---------- Orders ---------- */
+
+function OrderDot({ o, lg }: { o: Pick<Order, 'source'>; lg?: boolean }) {
+  return <span className={`odot odot--${o.source}${lg ? ' odot--lg' : ''}`} aria-hidden="true" />;
+}
+
+function OrderList({ orders, hubs, onSelect }: { orders: Order[]; hubs: Hub[]; onSelect: (id: string) => void }) {
+  const [filter, setFilter] = useState<string>('all');
+  if (!orders.length) {
+    return (
+      <div className="empty empty--small">
+        <div className="empty__icon"><Icon name="package" size={22} /></div>
+        <h3>No orders yet</h3>
+        <p>{hubs.length ? 'Generate a wave from the left panel, add one random order, or place one on the map with O.'
+          : 'Add a hub first. Orders must be within 5 km of a hub by road.'}</p>
+      </div>
+    );
+  }
+  const shown = filter === 'all' ? orders : orders.filter((o) => filter in o.reach);
+  const units = orders.reduce((s, o) => s + o.units, 0);
+  const overlap = orders.filter((o) => Object.keys(o.reach).length > 1).length;
+  const avgHandover = Math.round(orders.reduce((s, o) => s + o.handover_s, 0) / orders.length);
+  return (
+    <>
+      <div className="metrics">
+        <div><span>Parcel units</span><b>{units}</b></div>
+        <div><span>Avg. handover</span><b>{Math.round(avgHandover / 6) / 10}<small>min</small></b></div>
+        <div title="Orders that more than one hub can reach"><span>Shared reach</span><b>{overlap}<small>/{orders.length}</small></b></div>
+      </div>
+      <div className="table-tools">
+        <label className="select-sm">
+          <span>Reachable from</span>
+          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="all">Any hub</option>
+            {hubs.map((h) => <option key={h.id} value={h.id}>{h.id} · {h.name}</option>)}
+          </select>
+        </label>
+        <span className="muted small">{shown.length} shown</span>
+      </div>
+      <div className="otable" role="table" aria-label="Orders">
+        <div className="otable__head" role="row">
+          <span role="columnheader">Order</span><span role="columnheader">Area</span>
+          <span role="columnheader" className="num">Units</span><span role="columnheader" className="num" title="Handover minutes">Min</span>
+          <span role="columnheader" className="num">From</span>
+        </div>
+        {shown.map((o) => (
+          <button key={o.id} role="row" className="otable__row" onClick={() => onSelect(o.id)}>
+            <span role="cell" className="otable__id"><OrderDot o={o} />{o.id}</span>
+            <span role="cell" className="otable__area">{o.locality}</span>
+            <span role="cell" className="num"><span className="units">{o.units}</span></span>
+            <span role="cell" className="num">{(o.handover_s / 60).toFixed(1)}</span>
+            <span role="cell" className="num otable__from">{o.generated_from ?? 'pin'}<em>{km(o.distance_m)}</em></span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function OrderInspector({ o, hubs, readOnly, busy, onClose, onRemove, onSelectHub }: {
+  o: Order; hubs: Hub[]; readOnly: boolean; busy: boolean; onClose: () => void; onRemove: (o: Order) => void; onSelectHub: (id: string) => void;
+}) {
+  const reach = Object.entries(o.reach).sort((a, b) => a[1] - b[1]);
+  return (
+    <div className="detail">
+      <div className="panel-head panel-head--row">
+        <div className="title-with-badge">
+          <OrderDot o={o} lg />
+          <div>
+            <span className="overline">{o.id} · {o.source_label}</span>
+            <h2>{o.locality}</h2>
+          </div>
+        </div>
+        <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="close" size={16} /></button>
+      </div>
+
+      <div className="metrics">
+        <div><span>Parcels</span><b>{o.units}<small>unit{o.units > 1 ? 's' : ''}</small></b></div>
+        <div><span>Handover</span><b>{Math.round(o.handover_s / 6) / 10}<small>min</small></b></div>
+        <div><span>{o.generated_from ? 'From hub' : 'Nearest hub'}</span><b>{(o.distance_m / 1000).toFixed(1)}<small>km</small></b></div>
+      </div>
+
+      <div className="card">
+        <div className="card__head"><h3>Address</h3><span className="tag">Synthetic</span></div>
+        <p className="address">{o.address}</p>
+      </div>
+
+      <div className="card">
+        <div className="card__head"><h3>Hubs within 5 km by road</h3><span className="muted">{reach.length}</span></div>
+        <ul className="reach">
+          {reach.map(([hid, m]) => {
+            const h = hubs.find((x) => x.id === hid);
+            const own = hid === o.generated_from;
+            return (
+              <li key={hid}>
+                <button onClick={() => onSelectHub(hid)}>
+                  {h ? <Badge hub={h} /> : <span className="badge" />}
+                  <span className="reach__main">
+                    <b>{h?.name ?? hid}</b>
+                    <em>{own ? 'Generated this order' : `${hid}`}</em>
+                  </span>
+                  <span className="reach__dist">
+                    <span className="reach__bar"><i className={own ? 'own' : ''} style={{ width: `${(m / 5000) * 100}%` }} /></span>
+                    <em>{km(m)}</em>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="muted small">Directed road distance from the hub, following one-way streets. The solver will choose the serving hub in Phase 3.</p>
+      </div>
+
+      <div className="card">
+        <div className="card__head"><h3>Details</h3></div>
+        <dl>
+          <Kv label="Coordinates"><span className="mono">{o.lat.toFixed(5)}, {o.lon.toFixed(5)}</span></Kv>
+          <Kv label="Road node">#{o.node_id}</Kv>
+          {o.source === 'synthetic' && <Kv label="Generated">seed {o.seed}, draw #{(o.index ?? 0) + 1}</Kv>}
+          {o.generated_from_removed && <Kv label="Note">Its generating hub was removed</Kv>}
+          {o.snap_m != null && <Kv label="Snapped">{Math.round(o.snap_m)} m to street</Kv>}
+        </dl>
+      </div>
+
+      <div className="btn-row">
+        <button className="btn btn--danger" disabled={readOnly || busy} onClick={() => onRemove(o)}><Icon name="trash" size={15} /> Remove order</button>
+      </div>
+    </div>
+  );
+}
+
+function OrderPlaceForm({ pending, hubs, busy, onConfirm, onCancel }: {
+  pending: Pending; hubs: Hub[]; busy: boolean; onConfirm: (units: number, handover: number) => void; onCancel: () => void;
+}) {
+  const s = pending.snap;
+  const [units, setUnits] = useState(1);
+  const [handover, setHandover] = useState('180');
+  const h = Number(handover);
+  const hOk = Number.isInteger(h) && h >= 60 && h <= 600;
+  const reach = Object.entries(s?.reach ?? {}).sort((a, b) => a[1] - b[1]);
+  return (
+    <div className="detail">
+      <div className="panel-head panel-head--row">
+        <div>
+          <span className="overline">New order</span>
+          <h2>{!s ? 'Checking location…' : s.locality ?? 'Outside the study area'}</h2>
+        </div>
+        <button className="icon-btn" onClick={onCancel} aria-label="Cancel"><Icon name="close" size={16} /></button>
+      </div>
+      {s && !s.ok && (
+        <div className="callout callout--error" role="alert">
+          <div className="callout__head"><Icon name="alert" size={15} /> Can't place an order here</div>
+          <p>{s.message}. Click another street on the map.</p>
+        </div>
+      )}
+      {!s && <p className="muted">Snapping to the nearest street and measuring road distance…</p>}
+      {s?.ok && (
+        <>
+          <div className="card">
+            <div className="card__head"><h3>Reachable from</h3><span className="muted">{reach.length} hub{reach.length > 1 ? 's' : ''}</span></div>
+            <ul className="reach reach--compact">
+              {reach.map(([hid, m]) => {
+                const hub = hubs.find((x) => x.id === hid);
+                return (
+                  <li key={hid}><span className="reach__static">
+                    {hub && <Badge hub={hub} />}
+                    <span className="reach__main"><b>{hub?.name ?? hid}</b></span>
+                    <span className="reach__dist"><span className="reach__bar"><i style={{ width: `${(m / 5000) * 100}%` }} /></span><em>{km(m)}</em></span>
+                  </span></li>
+                );
+              })}
+            </ul>
+            <p className="muted small">Moved {Math.round(s.snap_m ?? 0)} m to the nearest street.</p>
+          </div>
+          <div className="card form">
+            <div className="field">
+              <span>Parcel units</span>
+              <div className="segmented" role="radiogroup" aria-label="Parcel units">
+                {[1, 2, 3].map((u) => <button key={u} role="radio" aria-checked={units === u} className={units === u ? 'is-on' : ''} onClick={() => setUnits(u)}>{u}</button>)}
+              </div>
+            </div>
+            <label className="field"><span>Handover time</span>
+              <div className="input-wrap"><input inputMode="numeric" value={handover} onChange={(e) => setHandover(e.target.value.replace(/\D/g, ''))} aria-invalid={!hOk} /><em>seconds</em></div>
+            </label>
+            {!hOk && <p className="error-text">Handover must be 60–600 seconds.</p>}
+          </div>
+          <div className="btn-row">
+            <button className="btn btn--accent" disabled={!hOk || busy} onClick={() => onConfirm(units, h)}><Icon name="check" size={16} /> {busy ? 'Adding…' : 'Add order'}</button>
+            <button className="btn" onClick={onCancel}>Cancel</button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /* ---------- Inspector ---------- */
 
 function Inspector(p: Props & { hub: Hub }) {
@@ -233,6 +432,13 @@ function Inspector(p: Props & { hub: Hub }) {
                 })}
               </div>
               <p className="muted small">{p.catchment.nodes_reached.toLocaleString()} intersections reachable</p>
+              {p.orders.length > 0 && (
+                <p className="reach-orders">
+                  <Icon name="package" size={14} />
+                  <span><b>{p.orders.filter((o) => h.id in o.reach).length}</b> of {p.orders.length} orders within 5 km
+                    · <b>{p.orders.filter((o) => o.generated_from === h.id).length}</b> generated here</span>
+                </p>
+              )}
             </>
           )}
       </div>
@@ -279,9 +485,27 @@ export default function DetailPanel(p: Props) {
   return (
     <aside className="panel panel--right" aria-label="Hub details">
       <div className="panel__scroll panel__scroll--pad">
-        {p.pending ? <PlaceForm key={p.pending.click.join(',')} pending={p.pending} busy={p.busy} onConfirm={p.onConfirmPlace} onCancel={p.onCancelPlace} />
+        {p.pending ? (p.pending.kind === 'order'
+          ? <OrderPlaceForm key={p.pending.click.join(',')} pending={p.pending} hubs={p.hubs} busy={p.busy} onConfirm={p.onConfirmOrder} onCancel={p.onCancelPlace} />
+          : <PlaceForm key={p.pending.click.join(',')} pending={p.pending} busy={p.busy} onConfirm={p.onConfirmPlace} onCancel={p.onCancelPlace} />)
           : p.selected ? <Inspector {...p} hub={p.selected} />
-            : <HubList hubs={p.hubs} coverage={p.coverage} onSelect={p.onSelect} onStartPlacing={p.onStartPlacing} readOnly={p.readOnly} />}
+            : p.selectedOrder ? <OrderInspector o={p.selectedOrder} hubs={p.hubs} readOnly={p.readOnly} busy={p.busy}
+              onClose={() => p.onSelectOrder(null)} onRemove={p.onRemoveOrder} onSelectHub={(id) => p.onSelect(id)} />
+              : (
+                <>
+                  <div className="seg-tabs" role="tablist" aria-label="List">
+                    <button role="tab" aria-selected={p.tab === 'hubs'} className={p.tab === 'hubs' ? 'is-on' : ''} onClick={() => p.onTab('hubs')}>
+                      Hubs <em>{p.hubs.length}</em>
+                    </button>
+                    <button role="tab" aria-selected={p.tab === 'orders'} className={p.tab === 'orders' ? 'is-on' : ''} onClick={() => p.onTab('orders')}>
+                      Orders <em>{p.orders.length}</em>
+                    </button>
+                  </div>
+                  {p.tab === 'hubs'
+                    ? <HubList hubs={p.hubs} coverage={p.coverage} onSelect={p.onSelect} onStartPlacing={p.onStartPlacing} readOnly={p.readOnly} />
+                    : <OrderList orders={p.orders} hubs={p.hubs} onSelect={(id) => p.onSelectOrder(id)} />}
+                </>
+              )}
       </div>
     </aside>
   );

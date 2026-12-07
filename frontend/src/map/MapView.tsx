@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import type { Basemap, Catchment, ContextLayer, Hub, SnapResult } from '../api';
+import type { Basemap, Catchment, ContextLayer, Hub, Order, SnapResult } from '../api';
 import { VectorBasemap } from './basemap';
 
 export const BAND_COLORS = ['#1e3a8a', '#1d4ed8', '#3b82f6', '#60a5fa', '#93c5fd'];
@@ -10,8 +10,8 @@ const EXTENT = L.latLngBounds([12.84, 77.40], [13.10, 77.80]);
 const STUDY = L.latLngBounds([12.925, 77.555], [13.014, 77.652]);
 
 export type TileMode = 'offline' | 'osm';
-export type Tool = 'select' | 'add';
-export interface Pending { click: [number, number]; snap: SnapResult | null }
+export type Tool = 'select' | 'add' | 'order';
+export interface Pending { kind: 'hub' | 'order'; click: [number, number]; snap: SnapResult | null }
 export interface Insets { top: number; right: number; bottom: number; left: number }
 export interface MapHandle { zoomIn: () => void; zoomOut: () => void; fit: () => void }
 
@@ -20,13 +20,16 @@ interface Props {
   context: ContextLayer | null;
   hubs: Hub[];
   hubSetKey: string;
+  orders: Order[];
   selected: string | null;
+  selectedOrder: string | null;
   catchment: Catchment | null;
   tileMode: TileMode;
   tool: Tool;
   pending: Pending | null;
   insets: Insets;
   onSelect: (id: string | null) => void;
+  onSelectOrder: (id: string | null) => void;
   onPlace: (lat: number, lon: number) => void;
   onTileStatus: (ok: boolean) => void;
   onZoom?: (z: number) => void;
@@ -41,6 +44,15 @@ function pinHtml(h: Hub, i: number, animate: boolean) {
     `<span class="pin__pulse"></span><span class="pin__shape"></span><span class="pin__id">${shortId(h.id)}</span></div>`;
 }
 
+function orderTip(o: Order) {
+  const hubs = Object.keys(o.reach);
+  return `<div class="tip"><div class="tip__title">${o.id} · ${esc(o.locality)}</div>` +
+    `<div class="tip__meta">${esc(o.address)}</div>` +
+    `<div class="tip__grid"><span>Parcels</span><b>${o.units} unit${o.units > 1 ? 's' : ''}</b>` +
+    `<span>Handover</span><b>${Math.round(o.handover_s / 60 * 10) / 10} min</b>` +
+    `<span>Reachable from</span><b>${hubs.join(', ')}</b></div></div>`;
+}
+
 function tipHtml(h: Hub) {
   return `<div class="tip"><div class="tip__title">${esc(h.name)}</div>` +
     `<div class="tip__meta">${h.id} · ${esc(h.locality)}</div>` +
@@ -53,7 +65,9 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(p, ref) {
   const mapRef = useRef<L.Map | null>(null);
   const base = useRef<VectorBasemap | null>(null);
   const markers = useRef(new Map<string, L.Marker>());
-  const groups = useRef<Record<'hubs' | 'catch' | 'labels' | 'pending', L.LayerGroup> | null>(null);
+  const groups = useRef<Record<'hubs' | 'catch' | 'labels' | 'pending' | 'orders' | 'links', L.LayerGroup> | null>(null);
+  const orderMarkers = useRef(new Map<string, L.Marker>());
+  const seenOrders = useRef<{ scenario: string; ids: Set<string> }>({ scenario: '', ids: new Set() });
   const catchLines = useRef<[L.Polyline, L.Polyline][]>([]);
   const lastKey = useRef('');
   const cb = useRef(p);
@@ -91,21 +105,24 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(p, ref) {
     map.createPane('catchment').style.zIndex = '350';
     map.createPane('labels').style.zIndex = '380';
     map.createPane('pending').style.zIndex = '640';
+    map.createPane('orders').style.zIndex = '590';
+    map.createPane('links').style.zIndex = '395';
     map.getPane('labels')!.style.pointerEvents = 'none';
     L.control.scale({ imperial: false, position: 'bottomleft', maxWidth: 110 }).addTo(map);
     base.current = new VectorBasemap().addTo(map);
     groups.current = {
       hubs: L.layerGroup().addTo(map), catch: L.layerGroup().addTo(map),
       labels: L.layerGroup().addTo(map), pending: L.layerGroup().addTo(map),
+      orders: L.layerGroup().addTo(map), links: L.layerGroup().addTo(map),
     };
     map.on('click', (e: L.LeafletMouseEvent) => {
-      if (cb.current.tool === 'add') cb.current.onPlace(e.latlng.lat, e.latlng.lng);
-      else cb.current.onSelect(null);
+      if (cb.current.tool !== 'select') cb.current.onPlace(e.latlng.lat, e.latlng.lng);
+      else { cb.current.onSelect(null); cb.current.onSelectOrder(null); }
     });
     map.on('zoomend', () => { setZoom(map.getZoom()); cb.current.onZoom?.(map.getZoom()); });
     mapRef.current = map;
     setZoom(map.getZoom());
-    return () => { map.remove(); mapRef.current = null; markers.current.clear(); };
+    return () => { map.remove(); mapRef.current = null; markers.current.clear(); orderMarkers.current.clear(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -201,6 +218,73 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(p, ref) {
     }
   }, [p.selected, p.hubs, p.insets]);
 
+  // Orders: small circles. New ones appear in batches of six unless reduced motion is on.
+  useEffect(() => {
+    const group = groups.current?.orders;
+    if (!group) return;
+    const scenarioKey = p.hubSetKey.split(':')[0];
+    const seen = seenOrders.current;
+    const fresh = seen.scenario === scenarioKey;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    group.clearLayers();
+    orderMarkers.current.clear();
+    let batch = 0;
+    p.orders.forEach((o) => {
+      const isNew = fresh && !seen.ids.has(o.id) && !reduce;
+      const delay = isNew ? Math.floor(batch++ / 6) : 0;
+      const m = L.marker([o.lat, o.lon], {
+        pane: 'orders', keyboard: true, title: `${o.id} · ${o.locality}`, alt: `${o.id} · ${o.locality}`,
+        icon: L.divIcon({
+          className: 'order-icon', iconSize: [22, 22], iconAnchor: [11, 11],
+          html: `<div class="order order--${o.source}${isNew ? ' is-new' : ''}" style="--b:${delay}"><i></i></div>`,
+        }),
+      });
+      m.bindTooltip(orderTip(o), { direction: 'top', offset: [0, -8], className: 'hub-tooltip', opacity: 1 });
+      m.on('click', (e) => { L.DomEvent.stopPropagation(e); cb.current.onSelectOrder(o.id); });
+      m.on('add', () => {
+        const el = m.getElement();
+        if (!el) return;
+        el.setAttribute('role', 'button');
+        el.setAttribute('aria-label', `Order ${o.id}, ${o.units} units, ${o.locality}`);
+        el.addEventListener('focus', () => m.openTooltip());
+        el.addEventListener('blur', () => m.closeTooltip());
+        el.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); cb.current.onSelectOrder(o.id); }
+        });
+      });
+      m.addTo(group);
+      orderMarkers.current.set(o.id, m);
+    });
+    seenOrders.current = { scenario: scenarioKey, ids: new Set(p.orders.map((o) => o.id)) };
+  }, [p.orders, p.hubSetKey]);
+
+  // Selection styling: selected order, and orders a selected hub cannot reach are dimmed.
+  useEffect(() => {
+    const hub = p.selected;
+    orderMarkers.current.forEach((m, id) => {
+      const o = p.orders.find((x) => x.id === id);
+      const el = m.getElement()?.querySelector('.order');
+      if (!el || !o) return;
+      el.classList.toggle('is-selected', id === p.selectedOrder);
+      el.classList.toggle('is-dim', !!hub && !(hub in o.reach));
+      m.setZIndexOffset(id === p.selectedOrder ? 1000 : 0);
+    });
+    const links = groups.current?.links;
+    if (!links) return;
+    links.clearLayers();
+    const o = p.orders.find((x) => x.id === p.selectedOrder);
+    if (!o) return;
+    Object.keys(o.reach).forEach((hid) => {
+      const h = p.hubs.find((x) => x.id === hid);
+      if (!h) return;
+      const own = hid === o.generated_from;
+      L.polyline([[o.lat, o.lon], [h.lat, h.lon]], {
+        pane: 'links', color: own ? '#ea580c' : '#64748b', weight: own ? 2.2 : 1.5,
+        opacity: own ? 0.9 : 0.6, dashArray: own ? undefined : '4 6', interactive: false,
+      }).addTo(links);
+    });
+  }, [p.selected, p.selectedOrder, p.orders, p.hubs]);
+
   useEffect(() => {
     const group = groups.current?.catch;
     if (!group) return;
@@ -236,17 +320,17 @@ const MapView = forwardRef<MapHandle, Props>(function MapView(p, ref) {
         icon: L.divIcon({ className: '', html: '<div class="ghost ghost--loading"></div>', iconSize: [0, 0] }) }).addTo(group);
       return;
     }
-    const color = s.ok ? '#2563eb' : '#ef4444';
+    const color = !s.ok ? '#ef4444' : p.pending.kind === 'order' ? '#ea580c' : '#2563eb';
     if (s.lat != null && s.lon != null) {
       L.polyline([[lat, lon], [s.lat, s.lon]], { pane: 'pending', color, weight: 1.8, dashArray: '3 5', interactive: false }).addTo(group);
       L.circleMarker([lat, lon], { pane: 'pending', radius: 3.5, color: '#fff', weight: 1.5, fillColor: color, fillOpacity: 1, interactive: false }).addTo(group);
     }
     const at: L.LatLngTuple = s.lat != null && s.lon != null ? [s.lat, s.lon] : [lat, lon];
     L.marker(at, { pane: 'pending', interactive: false, keyboard: false,
-      icon: L.divIcon({ className: '', html: `<div class="ghost ${s.ok ? 'ghost--ok' : 'ghost--bad'}"><i></i></div>`, iconSize: [0, 0] }) }).addTo(group);
+      icon: L.divIcon({ className: '', html: `<div class="ghost ${s.ok ? 'ghost--ok' : 'ghost--bad'}${p.pending.kind === 'order' ? ' ghost--order' : ''}"><i></i></div>`, iconSize: [0, 0] }) }).addTo(group);
   }, [p.pending]);
 
-  useEffect(() => { host.current?.classList.toggle('is-adding', p.tool === 'add'); }, [p.tool]);
+  useEffect(() => { host.current?.classList.toggle('is-adding', p.tool !== 'select'); }, [p.tool]);
 
   return <div ref={host} className="map" role="application" aria-label="Bengaluru road map" />;
 });

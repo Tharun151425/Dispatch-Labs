@@ -28,6 +28,8 @@ const paths: Record<string, string> = {
   gauge: 'M12 14l4-4 M4 18a9 9 0 1 1 16 0',
   clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 7v5l3 2',
   box: 'M3 7l9-4 9 4-9 4z M3 7v10l9 4 9-4V7 M12 11v10',
+  package: 'M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5 M8 5.25l8 4.5',
+  layersAlt: 'M3 6h18 M3 12h18 M3 18h18',
   route: 'M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M8 17h7a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h7',
 };
 

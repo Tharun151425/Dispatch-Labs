@@ -9,7 +9,7 @@ A teaching workspace for CV375TGH, Freight Transportation Systems and Logistics.
 | `frontend/` | React + TypeScript + Vite + Leaflet workspace with an offline vector basemap |
 | `parcel-atlas/` | Earlier static prototype (reference only) |
 
-Current status: **Phase 1 · Map and scenario** is complete. See [docs/phases/handoff/01-map.md](docs/phases/handoff/01-map.md).
+Current status: **Phase 1 · Map and scenario** is complete and **Phase 2 · Demand** order generation is done (address preview pending). See [docs/phases/handoff/](docs/phases/handoff/).
 
 ## Quick start (Windows PowerShell)
 

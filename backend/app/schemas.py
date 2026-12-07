@@ -56,6 +56,27 @@ class Point(BaseModel):
 class SnapRequest(Point):
     scenario_id: str | None = Field(default=None, max_length=40)
     revision: int | None = Field(default=None, ge=1)
+    kind: Literal["hub", "order"] = "hub"
+
+
+class OrderOp(BaseModel):
+    """POST /scenarios/{id}/orders: generate a wave, append one random order, or add a confirmed pin."""
+    expected_revision: int = Field(ge=1)
+    operation: Literal["generate", "append", "manual"]
+    seed: int | None = Field(default=None, ge=1, le=999_999)
+    count: int | None = Field(default=None, ge=0, le=200)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    units: int = Field(default=1, ge=1, le=3)
+    handover_s: int = Field(default=180, ge=60, le=600)
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.operation == "generate" and (self.seed is None or self.count is None):
+            raise ValueError("generate needs seed and count")
+        if self.operation == "manual" and (self.lat is None or self.lon is None):
+            raise ValueError("manual needs lat and lon")
+        return self
 
 
 class Rename(BaseModel):

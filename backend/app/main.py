@@ -12,9 +12,10 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import orders as demand
 from . import sites
 from .graph import RoadGraph
-from .schemas import AddHub, CreateScenario, EditHub, HubSource, Rename, ReplaceHubs, Restore, SnapRequest
+from .schemas import AddHub, CreateScenario, EditHub, HubSource, OrderOp, Rename, ReplaceHubs, Restore, SnapRequest
 from .store import Conflict, NotFound, Store
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,13 +59,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     layers = {name: Layer(cfg.graph_dir / f"{name}.json", manifest["files"][f"{name}.json"]["sha256"])
               for name in ("basemap", "context") if f"{name}.json" in manifest["files"]}
     generator = sites.SiteGenerator(graph)
+    order_gen = demand.OrderGenerator(graph)
     catalog = sites.SourceCatalog(cfg.sites_dir)
     store = Store(cfg.db_path)
     versions = {"graph": manifest["graph_version"], "graph_sha256": graph.sha256,
                 "boundary": manifest["boundary_version"], "generator": sites.GENERATOR_VERSION,
-                "profile": sites.PROFILE["version"]}
+                "profile": sites.PROFILE["version"], "order_generator": demand.GENERATOR_VERSION,
+                "demand_profile": demand.PROFILE["version"]}
 
-    app = FastAPI(title="Dispatch Lab API", version="0.1.0")
+    app = FastAPI(title="Dispatch Lab API", version="0.2.0")
     app.state.graph, app.state.store, app.state.manifest = graph, store, manifest
 
     def build_hubs(src: HubSource) -> tuple[list[dict], dict]:
@@ -98,7 +101,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def snapshot(hubs, source, seed) -> dict:
         return {"seed": seed, "versions": versions, "source": source, "hubs": hubs, "orders": [],
-                "boundary": manifest["boundary"]}
+                "demand": demand.initial_state(), "boundary": manifest["boundary"]}
+
+    def bad(reason: str) -> HTTPException:
+        message = demand.REASONS.get(reason) or sites.REASONS.get(reason, reason)
+        return error(422, reason, message)
 
     def respond(snap: dict, status: int = 200) -> JSONResponse:
         return JSONResponse(snap, status_code=status)
@@ -116,7 +123,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/map/profile")
     def profile():
         return {"generator": sites.GENERATOR_VERSION, "profile": sites.PROFILE,
-                "import_roles": sorted(sites.IMPORT_ROLES), "reasons": sites.REASONS}
+                "import_roles": sorted(sites.IMPORT_ROLES), "reasons": sites.REASONS,
+                "demand": {"generator": demand.GENERATOR_VERSION, "profile": demand.PROFILE,
+                           "streams": demand.STREAMS, "reasons": demand.REASONS}}
 
     @app.get("/api/map/{layer}")
     def map_layer(layer: str, request: Request):
@@ -145,9 +154,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/scenarios/{sid}")
     def get(sid: str, revision: int | None = None):
         try:
-            return store.get(sid, revision)
+            snap = store.get(sid, revision)
         except NotFound:
             raise error(404, "not_found", f"Scenario {sid} revision {revision or 'latest'} not found.") from None
+        demand.ensure_state(snap)  # Phase 1 revisions have no demand state yet
+        return snap
 
     @app.patch("/api/scenarios/{sid}")
     def rename(sid: str, body: Rename):
@@ -192,6 +203,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def mutate(sid: str, expected: int, op: str, key: str | None, make) -> JSONResponse:
         replay = store.idempotent(sid, key)
         if replay is not None:
+            replay.setdefault("latest_revision", replay["revision"])
             return respond(replay)
         try:
             current = store.get(sid)
@@ -217,7 +229,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return mutate(sid, body.expected_revision, f"hubs:{body.mode}", idempotency_key, make)
 
     def carry(current: dict) -> dict:
-        return {k: copy.deepcopy(current[k]) for k in ("seed", "versions", "source", "hubs", "orders", "boundary")}
+        snap = {k: copy.deepcopy(current.get(k)) for k in ("seed", "versions", "source", "hubs", "orders", "demand", "boundary")}
+        snap["versions"] = {**(snap["versions"] or {}), **versions}
+        demand.ensure_state(snap)
+        return snap
 
     @app.patch("/api/scenarios/{sid}/hubs/{hub_id}")
     def edit_hub(sid: str, hub_id: str, body: EditHub, idempotency_key: str | None = Header(default=None, max_length=100)):
@@ -244,12 +259,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/snap")
     def snap_point(body: SnapRequest):
-        hubs = []
+        hubs, orders = [], None
         if body.scenario_id:
             try:
-                hubs = store.get(body.scenario_id, body.revision)["hubs"]
+                current = store.get(body.scenario_id, body.revision)
             except NotFound:
                 raise error(404, "not_found", f"Scenario {body.scenario_id} not found.") from None
+            hubs, orders = current["hubs"], current.get("orders", [])
+        if body.kind == "order":
+            return order_gen.preview(body.lat, body.lon, hubs, orders)
         return sites.snap(graph, body.lat, body.lon, hubs)
 
     @app.post("/api/scenarios/{sid}/hubs/manual")
@@ -260,9 +278,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 hub = sites.manual_hub(graph, body.lat, body.lon, snap["hubs"], body.name,
                                        body.capacity_units, body.booked_units)
             except ValueError as exc:
-                reason = str(exc)
-                raise error(422, reason, sites.REASONS.get(reason, reason)) from None
+                raise bad(str(exc)) from None
             snap["hubs"].append(hub)
+            order_gen.refresh(snap)  # orders may now be reachable from the new hub too
             return snap
         return mutate(sid, body.expected_revision, "add:manual", idempotency_key, make)
 
@@ -275,8 +293,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if len(keep) == len(snap["hubs"]):
                 raise error(404, "hub_not_found", f"No hub {hub_id} in this scenario.")
             snap["hubs"] = keep
+            dropped = order_gen.refresh(snap)
+            snap["dropped_orders"] = dropped  # orders no remaining hub can reach
             return snap
         return mutate(sid, expected_revision, f"remove:{hub_id}", idempotency_key, make)
+
+    # ---------- Phase 2 · orders ----------
+
+    @app.post("/api/scenarios/{sid}/orders")
+    def order_op(sid: str, body: OrderOp, idempotency_key: str | None = Header(default=None, max_length=100)):
+        def make(current):
+            snap = carry(current)
+            try:
+                if body.operation == "generate":
+                    order_gen.generate(snap, body.seed, body.count)
+                elif body.operation == "append":
+                    order_gen.append(snap, body.seed)
+                else:
+                    order_gen.manual(snap, body.lat, body.lon, body.units, body.handover_s)
+            except ValueError as exc:
+                raise bad(str(exc)) from None
+            return snap
+        return mutate(sid, body.expected_revision, f"orders:{body.operation}", idempotency_key, make)
+
+    @app.delete("/api/scenarios/{sid}/orders/{order_id}")
+    def remove_order(sid: str, order_id: str, expected_revision: int,
+                     idempotency_key: str | None = Header(default=None, max_length=100)):
+        def make(current):
+            snap = carry(current)
+            keep = [o for o in snap["orders"] if o["id"] != order_id]
+            if len(keep) == len(snap["orders"]):
+                raise error(404, "order_not_found", f"No order {order_id} in this scenario.")
+            snap["orders"] = keep
+            return snap
+        return mutate(sid, expected_revision, f"remove:{order_id}", idempotency_key, make)
+
+    @app.delete("/api/scenarios/{sid}/orders")
+    def clear_orders(sid: str, expected_revision: int, idempotency_key: str | None = Header(default=None, max_length=100)):
+        def make(current):
+            snap = carry(current)
+            snap["orders"] = []
+            snap["demand"] = {**snap["demand"], "requested": 0, "accepted": 0}
+            return snap
+        return mutate(sid, expected_revision, "orders:clear", idempotency_key, make)
 
     @app.get("/api/scenarios/{sid}/hubs/{hub_id}/catchment")
     def catchment(sid: str, hub_id: str, revision: int | None = None):

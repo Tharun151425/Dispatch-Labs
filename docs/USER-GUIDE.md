@@ -1,19 +1,23 @@
-# Dispatch Lab: Team Guide (Phase 1)
+# Dispatch Lab: Team Guide (Phases 1–2)
 
 This guide explains what the app does today, how to run it, and how to use it. It is written for teammates who are new to the project.
 
 ## 1. What is this?
 
-Dispatch Lab is a planning tool for parcel delivery in central Bengaluru. You choose **hubs** (places where parcels are stored and drivers start) on a real road map, and see how far each hub can reach by road.
+Dispatch Lab is a planning tool for parcel delivery in central Bengaluru. You choose **hubs** (places where parcels are stored and drivers start) on a real road map, then create customer **orders** that those hubs can reach.
 
-The full project will later add customer orders, a solver that plans driver routes, and result screens. **Right now only the first part is built: the map and the hubs.** There are no orders and no solver yet.
+**Built so far:** the map, hubs (Phase 1) and order generation (Phase 2). **Not built yet:** typing free-text addresses, the solver that plans driver routes, and the result screens.
 
 ## 2. Words you will see
 
 | Word | Meaning |
 |---|---|
 | **Hub** | A place where parcels are kept and drivers start from. A scenario can have at most 10. |
-| **Scenario** | One saved "what-if" setup. Right now it is a set of hubs. Later it will also hold orders. Example: "Seed 375" is a scenario with 6 hubs. |
+| **Scenario** | One saved "what-if" setup: a set of hubs plus a wave of orders. Example: "Seed 375" with 6 hubs and 30 orders. |
+| **Order** | One customer delivery: a spot on a road, how many parcel units (1–3), and how long the handover at the door takes (2–4 minutes). |
+| **Wave** | One batch of orders planned together. Replacing the hubs starts a new wave, which clears the orders. |
+| **Reachable / in reach** | An order is in reach of a hub if a driver can get there within **5 km of road driving** from that hub, following one-way streets. Every order must be in reach of at least one hub. |
+| **Generated from** | The hub the generator used to create an order. It is **not** the hub that will deliver it; the solver picks that later. |
 | **Revision** | A numbered version of a scenario. Every change (add, remove, edit hub) creates a new revision. Old revisions are never changed, so you can go back to them. |
 | **Seed** | A number that controls random hub generation. The same seed always gives the same hubs, so everyone sees the same demo. |
 | **Capacity** | How many parcels a hub can handle per wave (a "wave" is one batch of deliveries). |
@@ -128,6 +132,36 @@ Click a hub on the map or in the right panel list. You get:
 
 Click the empty map or press **Esc** to go back to the hub list.
 
+### Orders (left panel, Orders section)
+
+Orders need at least one hub first.
+
+| Control | What it does |
+|---|---|
+| **Seed** and **Orders** | The seed for random orders and how many to make (0–200). Same seed + same hubs = same orders. |
+| **Generate wave** | Replaces all orders with a new wave. Changes to **Regenerate wave** once orders exist. |
+| **Random order** | Adds one more random order, continuing the same seed. |
+| **Place on map** (or press **O**) | Click a street to add an order yourself. The right panel shows which hubs can reach that spot and how far by road. Choose parcel units and handover time, then **Add order**. |
+| **Clear all** | Removes all orders, with an Undo. |
+
+Below the buttons: the **seed**, how many orders were **requested**, and how many were **accepted**.
+
+A clicked order is refused, with the reason shown, if it is outside the study area, more than 300 m from a road, not within 5 km by road of any hub, or the scenario already has 200 orders.
+
+**On the map:** orders are small orange dots, and hollow dots are ones you placed. Click one to see:
+- its address (made up; Phase 2 does not read real addresses yet);
+- parcel units and handover time;
+- every hub that can reach it, with road distance. A solid orange line goes to the hub that generated it, and dashed lines go to the others.
+
+**Selecting a hub** fades the orders it cannot reach, and its details show "X of Y orders within 5 km".
+
+**Right panel → Orders tab:** a table of all orders (ID, area, units, handover minutes, generating hub and distance). Use **Reachable from** to show only the orders one hub can reach. **Shared reach** counts the orders that more than one hub can reach.
+
+**When hubs change:**
+- **Replace hubs** starts a new wave, so all orders are cleared.
+- **Placing** a hub keeps the orders and adds the new hub to their reach.
+- **Removing** a hub also removes any order that no other hub can reach. The message says how many, and **Undo** brings them back.
+
 ### Generate hubs (left panel)
 
 The three tabs under **Generate hubs**:
@@ -166,12 +200,12 @@ Click the scenario name at the top of the left panel.
 
 | Button | What it does |
 |---|---|
-| Select / Place hub | Switch between looking at hubs and adding them |
+| Select / Place hub / Place order | Switch between looking at the map, adding hubs, and adding orders |
 | Streets / OSM | **Streets** is the built-in offline map. **OSM** loads OpenStreetMap tiles from the internet. If you're offline it falls back to Streets. |
 | − / + / fit | Zoom out, zoom in, or zoom to show all hubs |
 | ⓘ | **Map data**: where the map comes from, snapshot date, and graph version |
 
-**Keyboard shortcuts:** **A** toggles placing hubs. **Esc** cancels placement, then leaves place mode, then clears the selection.
+**Keyboard shortcuts:** **A** toggles placing hubs, **O** toggles placing orders. **Esc** cancels placement, then leaves place mode, then clears the selection.
 
 **Hub shapes on the map:** dark squares are generated hubs, blue circles are hubs you placed, and other shapes are imported ones. The legend shows only the kinds currently on the map.
 
@@ -181,8 +215,10 @@ Click the scenario name at the top of the left panel.
 2. Look at the demo hubs. Click hub 1 and see its blue 5 km reach.
 3. Click **Place hub on map**, then click a street. Name it and click **Add hub**.
 4. Click **Remove** on it, then **Undo** in the message at the bottom.
-5. Open **History** and click an older revision. Click **Back to latest**.
-6. Open the scenario menu and create a **New blank scenario**.
+5. In **Orders**, click **Generate wave**. Click an order dot to see which hubs can reach it.
+6. Press **O**, click a street, and add your own order.
+7. Open **History** and click an older revision. Click **Back to latest**.
+8. Open the scenario menu and create a **New blank scenario**.
 
 ## 9. Run the tests
 
@@ -191,7 +227,7 @@ cd backend
 .venv\Scripts\python -m pytest -q
 ```
 
-All 39 tests should pass. They check the road graph, hub generation, imports, snapping, revisions, conflicts, and scenario rename and delete.
+All 50 tests should pass. They check the road graph, hub generation, imports, snapping, revisions, conflicts, scenario rename and delete, and orders (including the exact 5,000 m rule).
 
 ## 10. Common problems
 
@@ -209,7 +245,7 @@ All 39 tests should pass. They check the road graph, hub generation, imports, sn
 
 | Phase | Adds |
 |---|---|
-| 2. Demand | Customer orders and addresses on the map |
+| 2. Demand | Orders are **done**. Typing free-text addresses is still to do |
 | 3. Optimization | The solver that picks hubs and assigns drivers |
 | 4. Results | Deadline control and route replay on real roads |
 | 5. Evaluation | Comparing methods and a rehearsed demo |

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, ApiError, type Basemap, type Catchment, type ContextLayer, type Coverage, type Health, type Hub, type HubRequest,
-  type NewHub, type RevisionSummary, type Scenario, type ScenarioSummary, type SourceFile,
+  type NewHub, type Order, type OrderRequest, type RevisionSummary, type Scenario, type ScenarioSummary, type SourceFile,
 } from './api';
 import MapView, { BAND_COLORS, type Insets, type MapHandle, type Pending, type TileMode, type Tool } from './map/MapView';
 import Sidebar, { MAX_HUBS } from './components/Sidebar';
@@ -48,6 +48,8 @@ export default function App() {
   const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
   const [coverage, setCoverage] = useState<Coverage | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<string | null>(null);
+  const [rightTab, setRightTab] = useState<'hubs' | 'orders'>('hubs');
   const [tool, setTool] = useState<Tool>('select');
   const [pending, setPending] = useState<Pending | null>(null);
   const [showCatchment, setShowCatchment] = useState(true);
@@ -88,6 +90,7 @@ export default function App() {
     setScenario(s);
     setUrl(s);
     setSelected((cur) => (select !== undefined ? select : s.hubs.some((h) => h.id === cur) ? cur : null));
+    setSelectedOrder((cur) => (s.orders.some((o) => o.id === cur) ? cur : null));
     await refreshLists(s.scenario_id);
     return s;
   }, [refreshLists]);
@@ -120,6 +123,12 @@ export default function App() {
 
   const readOnly = !!scenario && scenario.revision !== scenario.latest_revision;
   const selectedHub = useMemo(() => scenario?.hubs.find((h) => h.id === selected) ?? null, [scenario, selected]);
+  const orderSel = useMemo(() => scenario?.orders.find((o) => o.id === selectedOrder) ?? null, [scenario, selectedOrder]);
+  const pickHub = useCallback((id: string | null) => { setPending(null); setSelected(id); if (id) setSelectedOrder(null); }, []);
+  const pickOrder = useCallback((id: string | null) => {
+    setPending(null); setSelectedOrder(id);
+    if (id) { setSelected(null); setRightTab('orders'); }
+  }, []);
   const title = recent.find((r) => r.id === scenario?.scenario_id)?.title ?? 'Scenario';
 
   // Network reach for the KPI strip.
@@ -147,7 +156,7 @@ export default function App() {
   const changeTool = useCallback((t: Tool) => {
     setTool(t);
     setPending(null);
-    if (t === 'add') setSelected(null);
+    if (t !== 'select') { setSelected(null); setSelectedOrder(null); }
   }, []);
 
   useEffect(() => {
@@ -156,10 +165,12 @@ export default function App() {
       if (e.key === 'Escape') {
         if (aboutOpen) setAboutOpen(false);
         else if (pending) setPending(null);
-        else if (tool === 'add') setTool('select');
-        else setSelected(null);
+        else if (tool !== 'select') setTool('select');
+        else { setSelected(null); setSelectedOrder(null); }
       } else if ((e.key === 'a' || e.key === 'A') && !readOnly) {
         changeTool(tool === 'add' ? 'select' : 'add');
+      } else if ((e.key === 'o' || e.key === 'O') && !readOnly) {
+        changeTool(tool === 'order' ? 'select' : 'order');
       }
     };
     window.addEventListener('keydown', onKey);
@@ -185,11 +196,13 @@ export default function App() {
   const place = async (lat: number, lon: number) => {
     if (!scenario || readOnly) return;
     const mine = ++snapToken.current;
+    const kind = tool === 'order' ? 'order' : 'hub';
     setSelected(null);
-    setPending({ click: [lat, lon], snap: null });
+    setSelectedOrder(null);
+    setPending({ kind, click: [lat, lon], snap: null });
     try {
-      const snap = await api.snap(lat, lon, scenario.scenario_id, scenario.revision);
-      if (mine === snapToken.current) setPending({ click: [lat, lon], snap });
+      const snap = await api.snap(lat, lon, scenario.scenario_id, scenario.revision, kind);
+      if (mine === snapToken.current) setPending({ kind, click: [lat, lon], snap });
     } catch (e) {
       if (mine === snapToken.current) { setPending(null); notify(e instanceof Error ? e.message : String(e), 'error'); }
     }
@@ -207,10 +220,60 @@ export default function App() {
     notify(`${added?.name ?? 'Hub'} added`);
   });
 
+  /** Apply an order operation; select and announce the result. */
+  const orderOp = (req: OrderRequest) => run(async () => {
+    if (!scenario) return;
+    const before = new Set(scenario.orders.map((o) => o.id));
+    const s = await show(() => api.orders(scenario.scenario_id, scenario.revision, req));
+    if (!s) return;
+    const added = s.orders.filter((o) => !before.has(o.id));
+    setRightTab('orders');
+    if (req.operation === 'generate') {
+      setSelectedOrder(null);
+      notify(req.count === 0 ? 'Orders cleared' : `${s.orders.length} orders generated from seed ${req.seed}`);
+    } else {
+      setPending(null);
+      if (req.operation === 'manual') setTool('select');
+      setSelectedOrder(added[0]?.id ?? null);
+      notify(`${added[0]?.id ?? 'Order'} added in ${added[0]?.locality ?? 'the study area'}`);
+    }
+  });
+
+  const removeOrder = (o: Order) => run(async () => {
+    if (!scenario) return;
+    const from = scenario.revision;
+    const sid = scenario.scenario_id;
+    const s = await show(() => api.removeOrder(sid, o.id, from));
+    if (!s) return;
+    setSelectedOrder(null);
+    notify(`${o.id} removed`, 'info', {
+      label: 'Undo',
+      run: () => run(async () => { await show(() => api.restore(sid, s.revision, from)); setSelectedOrder(o.id); setToast(null); }),
+    });
+  });
+
+  const clearOrders = () => run(async () => {
+    if (!scenario) return;
+    const from = scenario.revision;
+    const sid = scenario.scenario_id;
+    const n = scenario.orders.length;
+    const s = await show(() => api.clearOrders(sid, from));
+    if (!s) return;
+    setSelectedOrder(null);
+    notify(`${n} orders cleared`, 'info', {
+      label: 'Undo',
+      run: () => run(async () => { await show(() => api.restore(sid, s.revision, from)); setToast(null); }),
+    });
+  });
+
   const replace = (req: HubRequest) => run(async () => {
     if (!scenario) return;
     const s = await show(() => api.replaceHubs(scenario.scenario_id, scenario.revision, req), null);
-    if (s) { notify(`${s.hubs.length} hubs ${req.mode === 'random' ? 'generated' : 'imported'}`); mapApi.current?.fit(); }
+    if (s) {
+      const had = scenario.orders.length;
+      notify(`${s.hubs.length} hubs ${req.mode === 'random' ? 'generated' : 'imported'}${had ? `. New hubs start a new wave: ${had} orders cleared` : ''}`);
+      mapApi.current?.fit();
+    }
   });
 
   const newScenario = (req: HubRequest) => run(async () => {
@@ -230,7 +293,8 @@ export default function App() {
     const from = scenario.revision;
     const sid = scenario.scenario_id;
     const s = await show(() => api.removeHub(sid, hub.id, from), null);
-    if (s) notify(`${hub.name} removed`, 'info', {
+    const dropped = s?.dropped_orders?.length ?? 0;
+    if (s) notify(`${hub.name} removed${dropped ? ` with ${dropped} order${dropped > 1 ? 's' : ''} no other hub can reach` : ''}`, 'info', {
       label: 'Undo',
       run: () => run(async () => { await show(() => api.restore(sid, s.revision, from), hub.id); setToast(null); }),
     });
@@ -262,7 +326,9 @@ export default function App() {
     const cap = hubs.reduce((s, h) => s + h.capacity_units, 0);
     const free = hubs.reduce((s, h) => s + h.free_units, 0);
     const delay = hubs.length ? Math.round(hubs.reduce((s, h) => s + h.dispatch_delay_s, 0) / hubs.length) : 0;
-    return { n: hubs.length, cap, free, delay };
+    const orders = scenario?.orders ?? [];
+    const units = orders.reduce((s, o) => s + o.units, 0);
+    return { n: hubs.length, cap, free, delay, orders: orders.length, units };
   }, [scenario]);
 
   if (fatal) {
@@ -283,8 +349,9 @@ export default function App() {
     <div className="app">
       <div className="stage">
         <MapView ref={mapApi} basemap={basemap} context={context} hubs={scenario?.hubs ?? []} hubSetKey={hubSetKey}
+          orders={scenario?.orders ?? []} selectedOrder={selectedOrder} onSelectOrder={pickOrder}
           selected={selected} catchment={showCatchment ? catchment : null} tileMode={tileMode} insets={insets}
-          tool={tool} pending={pending} onSelect={(id) => { setPending(null); setSelected(id); }} onPlace={place} onTileStatus={setTileOk} />
+          tool={tool} pending={pending} onSelect={pickHub} onPlace={place} onTileStatus={setTileOk} />
         {!basemap && <div className="map-loading"><span className="spinner" /> Loading Bengaluru streets…</div>}
 
         <div className="kpis" aria-label="Scenario summary">
@@ -299,6 +366,10 @@ export default function App() {
           <div className="kpi">
             <span className="kpi__icon kpi__icon--sky"><Icon name="clock" size={16} /></span>
             <span className="kpi__body"><em>Avg. dispatch</em><b>{stats.n ? stats.delay : '—'}<small>{stats.n ? 's' : ''}</small></b></span>
+          </div>
+          <div className="kpi">
+            <span className="kpi__icon kpi__icon--orange"><Icon name="package" size={16} /></span>
+            <span className="kpi__body"><em>Orders</em><b>{stats.orders}<small>{stats.orders ? ` · ${stats.units} units` : ''}</small></b></span>
           </div>
           <div className="kpi kpi--wide">
             <span className="kpi__icon kpi__icon--emerald"><Icon name="route" size={16} /></span>
@@ -319,12 +390,16 @@ export default function App() {
             </div>
           ) : tool === 'add' && !pending ? (
             <div className="hint-pill" role="status"><span className="hint-pill__dot" /> Click a street inside the boundary to place a hub <kbd>Esc</kbd></div>
+          ) : tool === 'order' && !pending ? (
+            <div className="hint-pill hint-pill--order" role="status"><span className="hint-pill__dot" /> Click a street within 5 km of a hub to place an order <kbd>Esc</kbd></div>
           ) : null}
           {tileMode === 'osm' && !tileOk && <div className="note"><Icon name="wifi" size={14} /> No connection. Showing built-in streets.</div>}
         </div>
 
         <div className="legend" aria-label="Legend">
           {kinds.map((k) => <span key={k} className="legend__item"><span className={`badge badge--${k} badge--sm`}><i /></span>{KIND_LABEL[k]}</span>)}
+          {stats.orders > 0 && <span className="legend__item"><i className="legend__order" />Order</span>}
+          {orderSel && <span className="legend__item"><i className="legend__link" />Generating hub<i className="legend__link legend__link--alt" />Other hubs in reach</span>}
           <span className="legend__item"><i className="legend__line" />Study area</span>
           {selectedHub && showCatchment && catchment && (
             <span className="legend__item legend__ramp">{BAND_COLORS.map((c) => <i key={c} style={{ background: c }} />)}<em>0–5 km</em></span>
@@ -339,6 +414,10 @@ export default function App() {
             <button className={`dock__place${tool === 'add' ? ' is-on' : ''}`} aria-pressed={tool === 'add'} disabled={readOnly || stats.n >= MAX_HUBS}
               onClick={() => changeTool(tool === 'add' ? 'select' : 'add')} title="Place a hub (A)">
               <Icon name="target" size={16} /><span>Place hub</span>
+            </button>
+            <button className={`dock__order${tool === 'order' ? ' is-on' : ''}`} aria-pressed={tool === 'order'} disabled={readOnly || stats.n === 0}
+              onClick={() => changeTool(tool === 'order' ? 'select' : 'order')} title={stats.n ? 'Place an order (O)' : 'Add a hub first'}>
+              <Icon name="package" size={16} /><span>Place order</span>
             </button>
           </div>
           <span className="dock__sep" />
@@ -358,6 +437,7 @@ export default function App() {
 
       <Sidebar key={scenario?.scenario_id ?? 'none'} scenario={scenario} title={title} readOnly={readOnly} busy={busy} tool={tool}
         sources={sources} revisions={revisions} recent={recent} onTool={changeTool}
+        onOrders={orderOp} onClearOrders={clearOrders}
         onReplace={replace} onNewScenario={newScenario} onError={(m) => notify(m, 'error')}
         onRenameScenario={renameScenario} onDeleteScenario={deleteScenario}
         onOpenRevision={(r) => { if (!scenario) return; setPending(null); show(() => api.scenario(scenario.scenario_id, r)).catch((e) => notify(e.message, 'error')); }}
@@ -365,7 +445,10 @@ export default function App() {
 
       <DetailPanel hubs={scenario?.hubs ?? []} selected={selectedHub} pending={pending} coverage={coverage} catchment={catchment}
         catchmentLoading={catchLoading} showCatchment={showCatchment} readOnly={readOnly} busy={busy}
-        onSelect={setSelected} onToggleCatchment={setShowCatchment} onEdit={edit} onRemove={remove}
+        orders={scenario?.orders ?? []} selectedOrder={orderSel} tab={rightTab} onTab={setRightTab}
+        onSelectOrder={pickOrder} onRemoveOrder={removeOrder}
+        onConfirmOrder={(units, handover) => pending && orderOp({ operation: 'manual', lat: pending.click[0], lon: pending.click[1], units, handover_s: handover })}
+        onSelect={pickHub} onToggleCatchment={setShowCatchment} onEdit={edit} onRemove={remove}
         onConfirmPlace={confirmPlace} onCancelPlace={() => setPending(null)} onStartPlacing={() => changeTool('add')} />
 
       {toast && (

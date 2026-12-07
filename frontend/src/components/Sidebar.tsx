@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { HubRequest, RevisionSummary, Scenario, ScenarioSummary, SourceFile } from '../api';
+import type { HubRequest, OrderRequest, RevisionSummary, Scenario, ScenarioSummary, SourceFile } from '../api';
 import type { Tool } from '../map/MapView';
 import { Icon } from './icons';
 
 type Mode = 'random' | 'curated' | 'upload';
 export const MAX_HUBS = 10;
+export const MAX_ORDERS = 200;
 
 interface Props {
   scenario: Scenario | null;
@@ -17,6 +18,8 @@ interface Props {
   recent: ScenarioSummary[];
   onTool: (t: Tool) => void;
   onReplace: (req: HubRequest) => void;
+  onOrders: (req: OrderRequest) => void;
+  onClearOrders: () => void;
   onNewScenario: (req: HubRequest) => void;
   onOpenRevision: (rev: number) => void;
   onOpenScenario: (id: string) => void;
@@ -31,6 +34,8 @@ function describeOp(op: string) {
     case 'create': return detail === 'empty' ? 'Started blank' : detail === 'random' ? 'Generated hubs' : 'Imported hubs';
     case 'hubs': return detail === 'empty' ? 'Cleared hubs' : detail === 'random' ? 'Regenerated hubs' : 'Imported hubs';
     case 'add': return 'Placed a hub';
+    case 'orders': return detail === 'generate' ? 'Generated orders' : detail === 'append' ? 'Added a random order'
+      : detail === 'manual' ? 'Placed an order' : detail === 'clear' ? 'Cleared orders' : 'Changed orders';
     case 'remove': return `Removed ${detail}`;
     case 'edit': return `Edited ${detail}`;
     case 'restore': return `Restored ${detail.replace('r', 'revision ')}`;
@@ -78,7 +83,7 @@ function ScenarioMenu(p: Props) {
         <span className="switcher__label">Scenario</span>
         <span className="switcher__title">{p.title}</span>
         <span className="switcher__meta">
-          {p.scenario ? `${p.scenario.hubs.length} hubs · revision ${p.scenario.revision}${p.readOnly ? ` of ${p.scenario.latest_revision}` : ''}` : 'Loading…'}
+          {p.scenario ? `${p.scenario.hubs.length} hubs · ${p.scenario.orders.length} orders · revision ${p.scenario.revision}${p.readOnly ? ` of ${p.scenario.latest_revision}` : ''}` : 'Loading…'}
         </span>
         <span className="switcher__chev"><Icon name="chevronDown" size={16} /></span>
       </button>
@@ -115,7 +120,7 @@ function ScenarioMenu(p: Props) {
                 <li key={s.id} className={isCurrent ? 'is-current' : ''}>
                   <button className="menu__item" role="menuitem" onClick={() => { setOpen(false); if (!isCurrent) p.onOpenScenario(s.id); }}>
                     <span className="menu__dot" />
-                    <span className="menu__text"><b>{s.title}</b><em>{s.hub_count} hubs · {ago(s.updated_at)}</em></span>
+                    <span className="menu__text"><b>{s.title}</b><em>{s.hub_count} hubs{s.order_count ? ` · ${s.order_count} orders` : ''} · {ago(s.updated_at)}</em></span>
                   </button>
                   <span className="menu__actions">
                     <button title="Rename" aria-label={`Rename ${s.title}`} onClick={() => { setDraft(s.title); setEditing(s.id); }}><Icon name="pencil" size={14} /></button>
@@ -143,6 +148,8 @@ export default function Sidebar(p: Props) {
   const [sourceName, setSourceName] = useState('');
   const [upload, setUpload] = useState<{ name: string; rows: unknown[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [orderSeed, setOrderSeed] = useState(String(p.scenario?.demand?.seed ?? p.scenario?.seed ?? 375));
+  const [orderCount, setOrderCount] = useState('30');
 
   const seedNum = Number(seed);
   const seedOk = Number.isInteger(seedNum) && seedNum >= 1 && seedNum <= 999_999;
@@ -155,6 +162,14 @@ export default function Sidebar(p: Props) {
   const hubCount = p.scenario?.hubs.length ?? 0;
   const full = hubCount >= MAX_HUBS;
   const rejected = p.scenario?.source.rejected ?? [];
+  const oSeed = Number(orderSeed);
+  const oCount = Number(orderCount);
+  const orderSeedOk = Number.isInteger(oSeed) && oSeed >= 1 && oSeed <= 999_999;
+  const orderCountOk = orderCount !== '' && Number.isInteger(oCount) && oCount >= 0 && oCount <= MAX_ORDERS;
+  const orders = p.scenario?.orders ?? [];
+  const demand = p.scenario?.demand;
+  const noHubs = hubCount === 0;
+  const orderLocked = p.readOnly || p.busy || !p.scenario;
 
   const readFile = async (file?: File) => {
     if (!file) return;
@@ -269,6 +284,58 @@ export default function Sidebar(p: Props) {
           )}
         </section>
 
+        <section className="block">
+          <div className="block__row">
+            <h3 className="block__title">Orders</h3>
+            {orders.length > 0 && <span className="pill">{orders.length} · {orders.reduce((s, o) => s + o.units, 0)} units</span>}
+          </div>
+          {noHubs ? (
+            <p className="hint-box"><Icon name="info" size={15} /> Orders must be within 5 km of a hub by road. Add a hub first.</p>
+          ) : (
+            <div className="form">
+              <div className="row2">
+                <label className="field">
+                  <span>Seed</span>
+                  <div className="input-wrap">
+                    <input inputMode="numeric" value={orderSeed} aria-invalid={!orderSeedOk} onChange={(e) => setOrderSeed(e.target.value.replace(/\D/g, ''))} />
+                    <button className="input-btn" title="Random seed" aria-label="Random order seed"
+                      onClick={() => setOrderSeed(String(1 + Math.floor(Math.random() * 999_998)))}><Icon name="dice" size={15} /></button>
+                  </div>
+                </label>
+                <label className="field">
+                  <span>Orders</span>
+                  <div className="input-wrap">
+                    <input inputMode="numeric" value={orderCount} aria-invalid={!orderCountOk} onChange={(e) => setOrderCount(e.target.value.replace(/\D/g, '').slice(0, 3))} />
+                    <em>of {MAX_ORDERS}</em>
+                  </div>
+                </label>
+              </div>
+              {(!orderSeedOk || !orderCountOk) && <p className="error-text">Seed 1–999,999 and 0–{MAX_ORDERS} orders.</p>}
+              <button className="btn btn--accent" disabled={orderLocked || !orderSeedOk || !orderCountOk}
+                onClick={() => p.onOrders({ operation: 'generate', seed: oSeed, count: oCount })}>
+                <Icon name="package" size={15} /> {orders.length ? 'Regenerate wave' : 'Generate wave'}
+              </button>
+              <div className="btn-row btn-row--tight">
+                <button className="btn" disabled={orderLocked || orders.length >= MAX_ORDERS} onClick={() => p.onOrders({ operation: 'append', seed: orderSeedOk ? oSeed : undefined })}>
+                  <Icon name="plus" size={14} /> Random order
+                </button>
+                <button className={`btn${p.tool === 'order' ? ' btn--on' : ''}`} disabled={p.readOnly || orders.length >= MAX_ORDERS} aria-pressed={p.tool === 'order'}
+                  onClick={() => p.onTool(p.tool === 'order' ? 'select' : 'order')}>
+                  <Icon name="target" size={14} /> {p.tool === 'order' ? 'Placing…' : 'Place on map'}
+                </button>
+              </div>
+              {demand && (demand.requested > 0 || orders.length > 0) && (
+                <div className="demand-meta">
+                  <span>Seed <b>{demand.seed ?? '—'}</b></span>
+                  <span>Requested <b>{demand.requested}</b></span>
+                  <span>Accepted <b>{demand.accepted}</b></span>
+                  <button className="link-btn" disabled={orderLocked || !orders.length} onClick={p.onClearOrders}>Clear all</button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
         <section className="block block--last">
           <h3 className="block__title">History</h3>
           <ol className="timeline">
@@ -278,7 +345,7 @@ export default function Sidebar(p: Props) {
                 <li key={r.revision}>
                   <button className={current ? 'is-current' : ''} aria-current={current} onClick={() => p.onOpenRevision(r.revision)}>
                     <span className="timeline__dot" />
-                    <span className="timeline__text"><b>{describeOp(r.op)}</b><em>{r.hub_count} hubs · {clock(r.created_at)}</em></span>
+                    <span className="timeline__text"><b>{describeOp(r.op)}</b><em>{r.hub_count} hubs{r.order_count ? ` · ${r.order_count} orders` : ''} · {clock(r.created_at)}</em></span>
                     <span className="timeline__rev">#{r.revision}</span>
                   </button>
                 </li>

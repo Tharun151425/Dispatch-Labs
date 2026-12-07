@@ -110,7 +110,8 @@ class Store:
             snap = json.loads(r["snapshot"])
             out.append({"revision": r["revision"], "parent_revision": r["parent_revision"], "op": r["op"],
                         "created_at": r["created_at"], "seed": snap.get("seed"),
-                        "hub_count": len(snap.get("hubs", [])), "source": snap.get("source", {}).get("kind")})
+                        "hub_count": len(snap.get("hubs", [])), "order_count": len(snap.get("orders") or []),
+                        "source": snap.get("source", {}).get("kind")})
         return out
 
     def list(self, limit: int = 20) -> list[dict]:
@@ -123,7 +124,9 @@ class Store:
         out = []
         for r in rows:
             item = {k: r[k] for k in ("id", "title", "created_at", "latest_revision", "updated_at")}
-            item["hub_count"] = len(json.loads(r["snapshot"]).get("hubs", []))
+            snap = json.loads(r["snapshot"])
+            item["hub_count"] = len(snap.get("hubs", []))
+            item["order_count"] = len(snap.get("orders") or [])
             out.append(item)
         return out
 
