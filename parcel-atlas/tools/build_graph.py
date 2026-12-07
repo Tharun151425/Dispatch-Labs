@@ -17,12 +17,25 @@ from pathlib import Path
 import networkx as nx
 import osmium
 
-BBOX = (12.925, 77.555, 13.014, 77.652)
+BBOX = (12.76, 77.37, 13.20, 77.85)
 SOURCE = "https://download.openstreetmap.fr/extracts/asia/india/karnataka.osm.pbf"
 CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "residential",
            "unclassified", "living_street", "motorway_link", "trunk_link",
            "primary_link", "secondary_link", "tertiary_link"}
 PLACES = [
+    ["Yelahanka",13.101,77.596], ["Hebbal",13.035,77.598], ["Jakkur",13.075,77.606],
+    ["Hennur",13.038,77.646], ["Thanisandra",13.059,77.632], ["Horamavu",13.027,77.661],
+    ["Peenya",13.029,77.519], ["Jalahalli",13.051,77.542], ["Nagasandra",13.048,77.50],
+    ["Vidyaranyapura",13.081,77.556], ["Rajajinagar",12.992,77.554], ["Vijayanagar",12.971,77.534],
+    ["Magadi Road",12.984,77.485], ["Kengeri",12.91,77.483], ["RR Nagar",12.925,77.519],
+    ["Banashankari",12.925,77.548], ["JP Nagar",12.907,77.585], ["Gottigere",12.856,77.59],
+    ["Kanakapura Road",12.867,77.539], ["Bommanahalli",12.902,77.625], ["HSR Layout",12.912,77.644],
+    ["Electronic City",12.845,77.663], ["Bommasandra",12.819,77.69], ["Chandapura",12.802,77.705],
+    ["Bellandur",12.928,77.678], ["Marathahalli",12.957,77.701], ["Whitefield",12.97,77.75],
+    ["Varthur",12.939,77.747], ["Kadugodi",12.996,77.76], ["KR Puram",13.008,77.695],
+    ["Mahadevapura",12.991,77.687], ["Sarjapur",12.861,77.786], ["Hoskote",13.072,77.797],
+    ["Bagalur",13.133,77.668], ["Chikkajala",13.172,77.635], ["Nelamangala",13.098,77.395],
+    ["Kumbalgodu",12.878,77.446], ["Bannerghatta",12.813,77.578],
     ["Malleshwaram", 13.003, 77.569], ["Vasanth Nagar", 12.99, 77.591],
     ["Shivajinagar", 12.984, 77.604], ["Halasuru", 12.978, 77.626],
     ["Indiranagar", 12.973, 77.641], ["Richmond Town", 12.962, 77.602],
@@ -185,7 +198,7 @@ def main():
               "license": "ODbL 1.0", "licenseUrl": "https://www.openstreetmap.org/copyright",
               "snapshot": timestamp, "sourceUrl": SOURCE,
               "sourceSHA256": checksum,
-              "notes": "Central Bengaluru teaching extent, public road classes only. Largest strongly connected component. One-way tags respected; turn restrictions and live conditions omitted. Directional segment lengths use unsimplified geometry. Area polygons are contextual."}
+              "notes": "Bengaluru metropolitan study extent, public road classes only. Largest strongly connected component. One-way tags respected; turn restrictions and live conditions omitted. Directional segment lengths use unsimplified geometry. Area polygons are contextual."}
     dst.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"{len(nodes)} nodes, {len(edges)} directed edges, {len(extract.areas)} area polygons. {dst.stat().st_size:,} bytes")
 

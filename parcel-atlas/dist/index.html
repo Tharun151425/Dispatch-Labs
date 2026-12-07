@@ -1,11 +1,185 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#183b31"><title>Dispatch Lab — Bengaluru courier planner</title><link rel="stylesheet" href="vendor/leaflet.css"><link rel="stylesheet" href="style.css"></head><body>
-<aside class="rail"><a href="#top" class="brandmark" aria-label="Dispatch Lab home" data-icon="box"></a><nav><button id="navPlan" class="nav active" title="Planning workspace" aria-label="Planning workspace" data-icon="grid"></button><button id="navRoutes" class="nav" title="Driver manifests" aria-label="Driver manifests" data-icon="route"></button><button id="navData" class="nav" title="Scenario records" aria-label="Scenario records" data-icon="layers"></button></nav><button id="navInfo" class="nav last" title="Model notes" aria-label="Model notes" data-icon="book"></button></aside>
-<header id="top"><div class="wordmark">Dispatch<span>Lab</span></div><span class="headerline"></span><span class="course">Freight planning workspace</span><span class="courseid">CV375TGH</span></header>
-<main><div class="intro"><div><div class="eyebrow"><i></i> OPERATIONS WORKSPACE</div><h1>Courier hub planner</h1><p>Plan hub activation and last-mile deliveries across Bengaluru.</p></div><button id="scenario" class="secondary"><i data-icon="shuffle"></i> New scenario</button></div>
-<section class="stats" aria-label="Wave planning metrics"></section>
-<div class="workspace"><section class="card mapcard"><div class="ctitle"><div class="heading"><i data-icon="map"></i><h2>Network map</h2></div><span class="location"><i data-icon="pin"></i> Bengaluru, IN</span></div>
-<div id="map"><div id="mapnotice">Loading Bengaluru streets…</div></div><div class="legend"><span><b class="hubkey">▦</b> Active hub</span><span><b class="idlekey"></b> Standby hub</span><span><b class="orderkey"></b> Order</span><span><b class="routekey"></b> Driver route</span></div></section>
-<aside class="card controls"><div class="ctitle"><div class="heading"><i data-icon="sliders"></i><h2>Scenario controls</h2></div></div><div class="controlbody"><div class="sectionname">DEMAND GENERATION</div><label for="count">Orders in wave</label><div class="stepper"><button id="minus" aria-label="Decrease order count">−</button><input id="count" type="number" min="0" max="200" value="12"><button id="plus" aria-label="Increase order count">+</button></div><button class="primary" id="generate"><i data-icon="box"></i> Generate orders</button><div class="smallactions"><button id="append">+ Add one</button><button id="manual"><i data-icon="pin"></i> Enter address</button></div><hr><div class="sectionname">DELIVERY CONSTRAINTS</div><label for="deadline" class="spread">Deliver within <output id="timeval">20 min</output></label><input type="range" id="deadline" min="5" max="60" value="20"><div class="rangeends"><span>5 min</span><span>60 min</span></div><label for="traffic">Modeled traffic</label><select id="traffic"><option value="1">Normal traffic</option><option value="1.45">Peak traffic · 1.45× travel time</option></select></div></aside></div>
-<section id="dispatch" class="card dispatch"><div class="ctitle"><div class="heading"><i data-icon="route"></i><h2>Dispatch manifest</h2></div><button class="textbutton" id="compare">Compare plans <i data-icon="compare"></i></button></div><div id="status" role="status"></div><div id="manifest"></div></section><footer><span>Dispatch Lab · Freight Transportation Systems and Logistics</span><button id="records">Scenario records</button><button id="notes">Model &amp; data notes</button></footer></main>
-<dialog id="dialog"><div class="dialogtop"><h2 id="dialogtitle"></h2><button id="close" aria-label="Close dialog">×</button></div><div id="dialogbody"></div></dialog><div id="toast" role="status"></div>
-<script src="vendor/leaflet.js"></script><script src="icons.js"></script><script src="app.js"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#16342b">
+  <title>Dispatch Lab | Bengaluru delivery planner</title>
+  <link rel="stylesheet" href="vendor/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#top"><span class="brand-icon" data-icon="box"></span>Dispatch <strong>Lab</strong></a>
+    <span class="header-divider"></span>
+    <span class="workspace-name">Freight planning workspace</span>
+    <button class="header-action" type="button" id="notes"><span data-icon="book"></span> Model notes</button>
+  </header>
+  <main id="top">
+    <div class="intro">
+      <div>
+        <div class="eyebrow"><span class="online-dot"></span> LAST-MILE OPERATIONS</div>
+        <h1>Bengaluru delivery planner</h1>
+        <p>Place warehouses, generate a delivery wave, and optimize dispatch across Bengaluru.</p>
+      </div>
+      <button class="secondary reset" id="reset" type="button" hidden><span data-icon="shuffle"></span> Reset scenario</button>
+    </div>
+
+    <div class="workspace">
+      <section class="card map-card" aria-labelledby="map-title">
+        <div class="card-header">
+          <div class="card-heading"><span class="section-icon" data-icon="map"></span><h2 id="map-title">Network map</h2></div>
+          <span class="location"><span data-icon="pin"></span> Bengaluru, India</span>
+        </div>
+        <div class="map-frame">
+          <div id="map" aria-label="Interactive Bengaluru road map"></div>
+          <p class="map-notice" id="map-notice" role="status" hidden></p>
+        </div>
+        <div class="map-footer">
+          <div class="legend" aria-label="Map legend">
+            <span><i class="key candidate"></i> Warehouse</span>
+            <span><i class="key order"></i> Order</span>
+            <span><i class="key zone"></i> Assigned zone</span>
+            <span><i class="key route"></i> Driver route</span>
+          </div>
+          <label class="basemap-label"><span>Map detail</span><select id="basemap" aria-label="Map detail"><option value="overview">Offline overview</option><option value="streets">Street tiles</option></select></label>
+        </div>
+      </section>
+
+      <aside class="card workflow" aria-labelledby="workflow-title">
+        <div class="card-header">
+          <div class="card-heading"><span class="section-icon" data-icon="sliders"></span><h2 id="workflow-title">Planning workflow</h2></div>
+          <span class="progress-count" id="progress-count">0 / 5</span>
+        </div>
+        <div id="steps">
+          <article class="phase" data-phase="1">
+            <button class="phase-toggle" type="button" aria-controls="phase-1" aria-expanded="true">
+              <span class="phase-number">1</span><span class="phase-text"><strong>Place warehouses</strong><small>Choose candidate locations</small></span><span class="chevron" data-icon="arrow"></span>
+            </button>
+            <div class="phase-body" id="phase-1">
+              <form data-run="1">
+                <fieldset>
+                  <label for="mode">Placement strategy</label>
+                  <select id="mode" name="mode">
+                    <option value="planned">Planned locality coverage</option>
+                    <option value="random">Seeded, spaced random sites</option>
+                    <option value="instamart">Swiggy Instamart location sample</option>
+                  </select>
+                  <p class="input-help" id="placement-help">Distribute candidate warehouses across Bengaluru’s major delivery corridors.</p>
+                  <div class="form-columns">
+                    <div><label for="warehouse-count">Warehouses</label><input id="warehouse-count" name="warehouseCount" type="number" min="1" max="24" value="16" required></div>
+                    <div><label for="warehouse-seed">Placement seed</label><div class="seed-field"><input id="warehouse-seed" name="seed" type="number" min="0" max="2147483647" value="375" required><button type="button" class="seed-button" data-seed="warehouse-seed" title="Randomize placement seed" aria-label="Randomize placement seed" data-icon="shuffle"></button></div></div>
+                  </div>
+                  <div class="form-row"><label for="activity">Starting warehouse activity</label><select id="activity" name="activity"><option value="low">Low background load</option><option value="high">High background load</option></select></div>
+                  <button class="primary" type="submit">Generate warehouses <span data-icon="arrow"></span></button>
+                </fieldset>
+              </form>
+              <div class="phase-feedback" data-feedback="1"></div>
+            </div>
+          </article>
+          <article class="phase" data-phase="2">
+            <button class="phase-toggle" type="button" aria-controls="phase-2" aria-expanded="false" disabled>
+              <span class="phase-number">2</span><span class="phase-text"><strong>Generate orders</strong><small>Sample delivery stops</small></span><span class="chevron" data-icon="arrow"></span>
+            </button>
+            <div class="phase-body" id="phase-2" hidden>
+              <form data-run="2">
+                <fieldset>
+                  <p class="input-help">Sample stops on the road network within the candidate warehouses’ service reach.</p>
+                  <div class="form-columns">
+                    <div><label for="order-count">Orders</label><input id="order-count" name="count" type="number" min="1" max="200" value="48" required></div>
+                    <div><label for="order-seed">Demand seed</label><div class="seed-field"><input id="order-seed" name="seed" type="number" min="0" max="2147483647" value="842" required><button type="button" class="seed-button" data-seed="order-seed" title="Randomize demand seed" aria-label="Randomize demand seed" data-icon="shuffle"></button></div></div>
+                    <div><label for="minutes">Sampling deadline (min)</label><input id="minutes" name="minutes" type="number" min="5" max="90" value="25" required></div>
+                    <div><label for="traffic">Sampling traffic</label><select id="traffic" name="traffic"><option value="normal">Normal</option><option value="peak">Peak (1.45×)</option></select></div>
+                  </div>
+                  <button class="primary" type="submit">Generate orders <span data-icon="arrow"></span></button>
+                </fieldset>
+              </form>
+              <div class="phase-feedback" data-feedback="2"></div>
+            </div>
+          </article>
+          <article class="phase" data-phase="3">
+            <button class="phase-toggle" type="button" aria-controls="phase-3" aria-expanded="false" disabled>
+              <span class="phase-number">3</span><span class="phase-text"><strong>Optimize warehouses</strong><small>Minimize active locations</small></span><span class="chevron" data-icon="arrow"></span>
+            </button>
+            <div class="phase-body" id="phase-3" hidden>
+              <form data-run="3">
+                <fieldset>
+                  <p class="input-help">CP-SAT assigns orders to the fewest eligible warehouses within capacity, road reach, and the delivery deadline.</p>
+                  <div class="phase-context" id="assignment-context"></div>
+                  <div class="form-columns">
+                    <div><label for="solve-minutes">Deadline (min)</label><input id="solve-minutes" name="minutes" type="number" min="5" max="90" value="25" required></div>
+                    <div><label for="solve-traffic">Modeled traffic</label><select id="solve-traffic" name="traffic"><option value="normal">Normal</option><option value="peak">Peak (1.45×)</option></select></div>
+                  </div>
+                  <button class="primary" type="submit">Solve warehouse assignment <span data-icon="arrow"></span></button>
+                </fieldset>
+              </form>
+              <div class="phase-feedback" data-feedback="3"></div>
+            </div>
+          </article>
+          <article class="phase" data-phase="4">
+            <button class="phase-toggle" type="button" aria-controls="phase-4" aria-expanded="false" disabled>
+              <span class="phase-number">4</span><span class="phase-text"><strong>Optimize driver routes</strong><small>Group stops and compare costs</small></span><span class="chevron" data-icon="arrow"></span>
+            </button>
+            <div class="phase-body" id="phase-4" hidden>
+              <form data-run="4">
+                <fieldset>
+                  <p class="input-help">Hold the warehouse assignment fixed and find feasible doorstep routes using the fewest drivers.</p>
+                  <div class="form-columns">
+                    <div><label for="fuel">Fuel (₹/L)</label><input id="fuel" name="fuelPrice" type="number" min="0" max="10000" step="0.01" value="100" required></div>
+                    <div><label for="mileage">Mileage (km/L)</label><input id="mileage" name="mileage" type="number" min="0.1" max="1000" step="0.1" value="40" required></div>
+                    <div><label for="wages">Driver (₹/hour)</label><input id="wages" name="driverRate" type="number" min="0" max="10000" step="0.01" value="90" required></div>
+                    <div><label for="site-cost">Warehouse (₹/wave)</label><input id="site-cost" name="warehouseCost" type="number" min="0" max="10000" step="0.01" value="100" required></div>
+                  </div>
+                  <button class="primary" type="submit">Solve driver routes <span data-icon="arrow"></span></button>
+                </fieldset>
+              </form>
+              <div class="phase-feedback" data-feedback="4"></div>
+            </div>
+          </article>
+          <article class="phase" data-phase="5">
+            <button class="phase-toggle" type="button" aria-controls="phase-5" aria-expanded="false" disabled>
+              <span class="phase-number">5</span><span class="phase-text"><strong>Evaluate scenario</strong><small>Review results and export</small></span><span class="chevron" data-icon="arrow"></span>
+            </button>
+            <div class="phase-body" id="phase-5" hidden>
+              <form data-run="5">
+                <fieldset>
+                  <p class="input-help">Review route coverage, cost assumptions and the solver’s reported bounds for this wave.</p>
+                  <button class="primary" type="submit">Generate evaluation <span data-icon="arrow"></span></button>
+                </fieldset>
+              </form>
+              <div class="phase-feedback" data-feedback="5"></div>
+            </div>
+          </article>
+        </div>
+        <p id="backend-notice" class="backend-notice" role="status" hidden></p>
+      </aside>
+    </div>
+
+    <section class="metrics" aria-label="Scenario metrics">
+      <article class="metric"><span class="section-icon" data-icon="hub"></span><div><span>Warehouse candidates</span><strong id="metric-candidates">—</strong></div></article>
+      <article class="metric"><span class="section-icon" data-icon="box"></span><div><span>Delivery orders</span><strong id="metric-orders">—</strong></div></article>
+      <article class="metric"><span class="section-icon" data-icon="truck"></span><div><span>Drivers dispatched</span><strong id="metric-drivers">—</strong></div></article>
+      <article class="metric"><span class="section-icon" data-icon="compare"></span><div><span>Estimated savings</span><strong id="metric-savings">—</strong></div></article>
+    </section>
+
+    <section class="card result-card" id="results" aria-labelledby="results-title">
+      <div class="card-header">
+        <div class="card-heading"><span class="section-icon" data-icon="layers"></span><h2 id="results-title">Dispatch results</h2></div>
+        <span class="result-summary" id="result-summary">Waiting for a scenario</span>
+      </div>
+      <div id="result-body">
+        <div class="empty"><span class="section-icon" data-icon="route"></span><strong>Start with warehouse placement</strong><p>Generated warehouses, orders, assignments, and driver routes appear here as you complete each phase.</p></div>
+      </div>
+    </section>
+    <footer class="footer"><span>Dispatch Lab · Freight Transportation Systems and Logistics</span><div><a href="MAP-DATA.txt">Road data</a><button type="button" id="footer-notes">Model notes</button></div></footer>
+  </main>
+  <dialog id="dialog">
+    <div class="card-header"><h2 id="dialog-title">Model notes</h2><button type="button" class="secondary" id="close-dialog" aria-label="Close dialog">Close</button></div>
+    <div id="dialog-content"></div>
+  </dialog>
+  <div class="sr-only" id="announcement" aria-live="polite"></div>
+  <script src="vendor/leaflet.js"></script>
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

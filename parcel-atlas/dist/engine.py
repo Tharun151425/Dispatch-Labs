@@ -235,7 +235,7 @@ def action(net,p):
                 if len(hubs)>=10:raise ValueError()
                 hubs.append(dict(id=f"H{len(hubs)+1:02}",node=node,name=row["name"][:80],capacity=45,booked=6,base=60,beta=150,source="Imported candidate",provenance={k:row[k] for k in ("role","date","url")}));used.add(node)
             except (KeyError,TypeError,ValueError):rejects+=1
-        if not hubs:raise ValueError("No valid sites inside the central Bengaluru road extract.")
+        if not hubs:raise ValueError("No valid sites inside the Bengaluru road extract.")
         return {"hubs":hubs,"rejected":rejects}
     if op=="orders":return [net.order(p["hubs"],p["seed"],p.get("start",0)+j,p.get("manual")) for j in range(p["count"])]
     if op=="solve":return Planner(net,p["hubs"],p["orders"],p["deadline"],p["factor"]).result()

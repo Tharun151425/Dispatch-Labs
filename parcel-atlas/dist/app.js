@@ -1,97 +1,869 @@
-const $=id=>document.getElementById(id);
-const escapeHTML=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const mins=s=>Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s';
-const colors=['#d3743d','#4b8392','#8174a0','#578165','#bc9754','#a45d72','#398d83','#778058'];
-let graph,state={seed:375,wave:375,hubs:[],orders:[]},plan,requestId=0,revision=0,worker,native=false,selected=null,manualPin=null,addressText='',mapPicking=false,showRoutes=true,history=[],busy=false,drawn=false;
-const waiting=new Map();
-async function call(payload){
- if(native){const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(d.error)throw Error(d.error);return d.result}
- if(!worker){worker=new Worker('worker.js');worker.onmessage=({data})=>{const w=waiting.get(data.id);if(w){waiting.delete(data.id);data.error?w[1](Error(data.error)):w[0](data.result)}};worker.onerror=()=>{for(const w of waiting.values())w[1](Error('Python worker could not start. Reload the page or use the local launcher.'));waiting.clear();worker.terminate();worker=null}}
- const id=++requestId;return new Promise((res,rej)=>{waiting.set(id,[res,rej]);worker.postMessage({id,payload})})
+'use strict';
+
+const $ = id => document.getElementById(id);
+const phases = [...document.querySelectorAll('.phase')];
+const colors = ['#116961', '#a85176', '#5664aa', '#9c601e', '#39763f', '#a34b3d', '#8a53a0', '#22758c', '#646e30', '#9c4560', '#3667ab', '#935d45'];
+const extent = L.latLngBounds([[12.76, 77.37], [13.20, 77.85]]);
+const amount = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR', maximumFractionDigits: 2});
+const decimal = new Intl.NumberFormat('en-IN', {maximumFractionDigits: 1});
+const money = value => amount.format(value);
+const number = value => decimal.format(value);
+const html = value => String(value ?? '').replace(/[&<>"']/g, key => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[key]));
+const plural = (count, label) => count + ' ' + label + (count === 1 ? '' : 's');
+const point = item => [item.lat, item.lon];
+const emptyScenario = () => ({placement: null, demand: null, assignment: null, routing: null, evaluated: false});
+let scenario = emptyScenario();
+let opened = 1;
+let busy = false;
+let selectedRoute = null;
+let manualAddress = null;
+let overview = null;
+
+const map = L.map('map', {zoomControl: false, zoomSnap: 0.25, minZoom: 9, maxZoom: 18, preferCanvas: true});
+map.fitBounds(extent, {padding: [16, 16], animate: false});
+map.attributionControl.setPrefix(false);
+map.attributionControl.addAttribution('<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>');
+L.control.zoom({position: 'bottomright'}).addTo(map);
+L.control.scale({imperial: false, position: 'bottomleft'}).addTo(map);
+
+const streets = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxNativeZoom: 19});
+const roads = L.layerGroup().addTo(map);
+const placeLabels = L.layerGroup().addTo(map);
+const zones = L.layerGroup().addTo(map);
+const routeLines = L.layerGroup().addTo(map);
+const orders = L.layerGroup().addTo(map);
+const warehouses = L.layerGroup().addTo(map);
+map.createPane('zonesPane').style.zIndex = 410;
+map.createPane('routesPane').style.zIndex = 430;
+map.createPane('ordersPane').style.zIndex = 440;
+
+function addMapControl(position, className, content) {
+  const control = L.control({position});
+  control.onAdd = () => {
+    const element = L.DomUtil.create('div', className);
+    element.innerHTML = content;
+    L.DomEvent.disableClickPropagation(element);
+    L.DomEvent.disableScrollPropagation(element);
+    return element;
+  };
+  control.addTo(map);
+  return control.getContainer();
 }
-let noticeTimer;function toast(msg){$('toast').textContent=msg;$('toast').style.display='block';clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('toast').style.display='none',4300)}
-function dialog(title,body){$('dialogtitle').textContent=title;$('dialogbody').innerHTML=body;if(!$('dialog').open)$('dialog').showModal()}
-$('close').onclick=()=>$('dialog').close();
-const map=L.map('map',{zoomControl:false,zoomSnap:.25,preferCanvas:true,minZoom:12,maxZoom:18}).setView([12.973,77.598],13.5);
-map.attributionControl.setPrefix(false);map.attributionControl.addAttribution('<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>');
-L.control.zoom({position:'bottomright'}).addTo(map);L.control.scale({imperial:false,position:'bottomleft'}).addTo(map);
-function control(position,cls,html){const c=L.control({position});c.onAdd=()=>{const el=L.DomUtil.create('div',cls);el.innerHTML=html;L.DomEvent.disableClickPropagation(el);return el};c.addTo(map);return c.getContainer()}
-control('bottomright','leaflet-bar','<a href="#" class="fit" title="Fit scenario" aria-label="Fit scenario">'+icon('fit')+'</a>').onclick=e=>{e.preventDefault();fit()};
-control('topright','mapmode','<label><input type="checkbox" id="routeswitch" checked> Routes</label>');$('routeswitch').onchange=e=>{showRoutes=e.target.checked;draw()};
-const geoCanvas=L.DomUtil.create('canvas','roadcanvas',map.getPane('tilePane'));
-let roadCache;
-function prepareRoads(){
- const groups=[[],[],[]],seen=new Set();for(const [a,b,m,c] of graph.edges){const key=Math.min(a,b)*graph.nodes.length+Math.max(a,b);if(seen.has(key))continue;seen.add(key);
- const g=/motorway|trunk|primary|secondary/.test(c)?2:/tertiary/.test(c)?1:0;groups[g].push([a,b])}
- roadCache={groups,pixels:graph.nodes.map(p=>map.project(p,15))};paint();
+
+addMapControl('topright', 'map-controls',
+  '<button type="button" id="fit-city" title="Fit the Bengaluru region">' + icon('fit') + ' City view</button>' +
+  '<button type="button" id="fit-scenario" title="Fit the scenario" hidden>' + icon('layers') + ' Scenario</button>');
+$('fit-city').onclick = () => map.fitBounds(extent, {padding: [14, 14], animate: false});
+$('fit-scenario').onclick = () => {
+  const points = [...(scenario.placement?.warehouses ?? []), ...(scenario.demand?.orders ?? [])].map(point);
+  if (points.length) map.fitBounds(L.latLngBounds(points), {maxZoom: 15, padding: [38, 42], animate: false});
+};
+const toggles = addMapControl('topleft', 'map-controls map-layers',
+  '<label hidden><input type="checkbox" id="show-zones" checked> Zones</label>' +
+  '<label hidden><input type="checkbox" id="show-routes" checked> Routes</label>');
+toggles.querySelectorAll('input').forEach(input => input.onchange = drawScenario);
+
+function drawOverview() {
+  roads.clearLayers();
+  placeLabels.clearLayers();
+  if (!overview || $('basemap').value !== 'overview') return;
+  for (const [kind, points] of overview.areas ?? []) {
+    const water = /water|lake|reservoir|river/i.test(kind);
+    L.polygon(points, {
+      interactive: false, opacity: 0.5, weight: 0.7, color: water ? '#8bbdbd' : '#a8b894',
+      fillColor: water ? '#a6cfcc' : '#c5d8ab', fillOpacity: 0.62
+    }).addTo(roads);
+  }
+  L.polyline(overview.roads, {interactive: false, color: '#9ea58f', weight: 2.0, opacity: 0.88}).addTo(roads);
+  L.polyline(overview.roads, {interactive: false, color: '#fdfaf0', weight: 1.05, opacity: 0.95}).addTo(roads);
+  drawPlaceLabels();
 }
-function paint(){
- if(!roadCache)return;const sz=map.getSize(),k=map.getZoomScale(map.getZoom(),15),top=map.getPixelBounds().min,ratio=Math.min(devicePixelRatio||1,2);
- geoCanvas.width=sz.x*ratio;geoCanvas.height=sz.y*ratio;geoCanvas.style.width=sz.x+'px';geoCanvas.style.height=sz.y+'px';
- L.DomUtil.setPosition(geoCanvas,map.containerPointToLayerPoint([0,0]));const ctx=geoCanvas.getContext('2d');ctx.scale(ratio,ratio);ctx.fillStyle='#e9ecdf';ctx.fillRect(0,0,sz.x,sz.y);
- const xy=p=>[p.x*k-top.x,p.y*k-top.y];const screen=roadCache.pixels.map(xy);
- for(const [type,poly] of graph.areas||[]){if(!poly.length)continue;ctx.beginPath();poly.forEach((p,i)=>{const q=map.latLngToContainerPoint(p);i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y)});ctx.closePath();ctx.fillStyle=/water|lake|reservoir/.test(type)?'#b9d9d8':'#c4d9b6';ctx.fill()}
- for(let g=0;g<3;g++){const p=new Path2D();for(const [a,b] of roadCache.groups[g]){const [x,y]=screen[a],[u,v]=screen[b];if(Math.max(x,u)<-3||Math.min(x,u)>sz.x+3||Math.max(y,v)<-3||Math.min(y,v)>sz.y+3)continue;p.moveTo(x,y);p.lineTo(u,v)}
- const w=[1.15,2.5,4.3][g]*Math.max(.65,Math.min(k,2.5));ctx.lineWidth=w+1;ctx.lineCap='round';ctx.strokeStyle=['#d9ddcf','#d4d7c8','#d6ccae'][g];ctx.stroke(p);ctx.lineWidth=w;ctx.strokeStyle=['#fbfcf6','#fffdf1','#fff5cf'][g];ctx.stroke(p)}
- const labels=[['Bengaluru',12.9716,77.5946],...graph.places];const occupied=[];
- for(const [name,lat,lng] of labels){const q=map.latLngToContainerPoint([lat,lng]);if(q.x<15||q.y<12||q.x>sz.x-15||q.y>sz.y-12)continue;const major=name==='Bengaluru';ctx.font=major?'600 22px Segoe UI':'600 10px Segoe UI';const label=major?name:name.toUpperCase();const width=ctx.measureText(label).width;if(occupied.some(([x,y,w])=>Math.abs(x-q.x)<(width+w)/2+7&&Math.abs(y-q.y)<25))continue;occupied.push([q.x,q.y,width]);ctx.textAlign='center';ctx.strokeStyle='#f2f4e9';ctx.lineWidth=3;ctx.strokeText(label,q.x,q.y);ctx.fillStyle=major?'#62715c':'#73816e';ctx.fillText(label,q.x,q.y)}
+
+function drawPlaceLabels() {
+  placeLabels.clearLayers();
+  if (!overview || $('basemap').value !== 'overview') return;
+  const size = map.getSize();
+  const occupied = [];
+  for (const [name, lat, lon] of overview.places) {
+    const center = name.toLowerCase() === 'bengaluru';
+    const p = map.latLngToContainerPoint([lat, lon]);
+    const width = Math.max(40, name.length * (center ? 9 : 5.8));
+    if (p.x < width / 2 || p.x > size.x - width / 2 || p.y < 19 || p.y > size.y - 19) continue;
+    if (occupied.some(label => Math.abs(label.x - p.x) < (label.width + width) / 2 + 10 && Math.abs(label.y - p.y) < 22)) continue;
+    occupied.push({x: p.x, y: p.y, width});
+    L.marker([lat, lon], {
+      interactive: false,
+      zIndexOffset: -3000,
+      icon: L.divIcon({className: center ? 'locality city-label' : 'locality', html: html(name), iconSize: [110, 16], iconAnchor: [55, 8]})
+    }).addTo(placeLabels);
+  }
 }
-map.on('moveend zoomend resize',paint);new ResizeObserver(()=>map.invalidateSize()).observe($('map'));
-let features=L.layerGroup().addTo(map);
-function fit(){const all=[...state.hubs,...state.orders];if(!all.length)return;map.fitBounds(L.latLngBounds(all.map(o=>graph.nodes[o.node])),{padding:[36,35],maxZoom:15,animate:false});paint()}
-function marker(n,html,size,title,fn,tooltip,z=0){const m=L.marker(graph.nodes[n],{icon:L.divIcon({html,className:'',iconSize:[size,size],iconAnchor:[size/2,size/2]}),title,alt:title,zIndexOffset:z}).addTo(features);m.bindTooltip(tooltip,{direction:'top',offset:[0,-10]});m.on('click',fn);const el=m.getElement();el.addEventListener('focus',()=>m.openTooltip());el.addEventListener('blur',()=>m.closeTooltip());return m}
-function assignment(i){const d=plan?.routes.findIndex(r=>r.seq.includes(i))??-1;return d<0?null:{d,r:plan.routes[d],stop:plan.routes[d].seq.indexOf(i)}}
-function draw(){
- if(!graph)return;features.clearLayers();(plan?.routes||[]).forEach((r,d)=>{if(!showRoutes||selected!==null&&d!==selected)return;const color=colors[d%colors.length];r.legs.forEach((leg,j)=>{const pts=leg.map(n=>graph.nodes[n]);L.polyline(pts,{color:'#fff',weight:6,opacity:.75,interactive:false}).addTo(features);L.polyline(pts,{color,weight:3.3,opacity:.9,dashArray:j===r.legs.length-1?'4 5':undefined}).addTo(features).on('click',()=>driver(d))})});
- state.orders.forEach((o,i)=>{const a=assignment(i),color=a?colors[a.d%colors.length]:'#cb8250',label=selected===a?.d?a.stop+1:'';marker(o.node,'<div class="parcelmarker" style="--color:'+color+'">'+label+'</div>',label?22:12,o.id+' · '+o.name,()=>orderInfo(i),'<b>'+o.id+' · '+escapeHTML(o.name)+'</b><br>'+escapeHTML(o.clean)+'<br>'+o.units+' units · '+(a?state.hubs[a.r.h].id+' · Driver '+(a.d+1)+' · Stop '+(a.stop+1)+' · '+mins(a.r.visits[a.stop].eta):'Awaiting allocation'))});
- state.hubs.forEach((h,i)=>{const active=plan?.routes.some(r=>r.h===i);marker(h.node,'<div class="hubmarker '+(active?'':'idle')+'">'+icon('hub')+'</div>',28,h.id+' · '+h.name,()=>hubInfo(i),'<b>'+escapeHTML(h.id+' · '+h.name)+'</b><br>'+h.source+' · '+(h.capacity-h.booked)+' spare units',100)});
+map.on('moveend resize', drawPlaceLabels);
+function styleMapZoom() {
+  $('map').classList.toggle('city-zoom', map.getZoom() < 12);
 }
-function render(){
- const m=plan?.metrics, valid=m&&['Proven optimum','Best found'].includes(plan.status);
- const stats=[['Active hubs',valid?m.hubs:'—',' / '+state.hubs.length,'Candidate facilities','hub','#e6eee1','#517347'],['Wave orders',state.orders.length,'',state.orders.reduce((s,o)=>s+o.units,0)+' parcel units','box','#f6e9da','#aa7138'],['Drivers required',valid?m.drivers:'—','','One trip per driver','truck','#e3edf1','#4c7688'],['Route distance',valid?m.km.toFixed(1):'—',' km','Includes return trips','route','#eee9f4','#84719a']];
- document.querySelector('.stats').innerHTML=stats.map(([name,v,unit,detail,ic,bg,color])=>'<div class="stat"><span class="statname">'+name+'</span><span class="statvalue">'+v+'<small>'+unit+'</small></span><span class="statdetail">'+detail+'</span><i class="metricicon" style="--tint:'+bg+';--ink:'+color+'">'+icon(ic)+'</i></div>').join('');
- $('status').textContent=plan?(plan.status+' · '+(valid?m.served+' of '+state.orders.length+' orders served · latest handover '+mins(m.latest)+' · estimated cost ₹'+m.cost:plan.reason)):'Planning this wave…';
- $('manifest').innerHTML=plan?.routes.length?'<div class="row labels"><span>DRIVER / HUB</span><span>DELIVERY SEQUENCE</span><span>LAST HANDOVER</span><span>ROUND TRIP</span><span></span></div>'+plan.routes.map((r,d)=>'<button class="row" data-driver="'+d+'"><span class="driverid"><i class="swatch" style="background:'+colors[d%colors.length]+'"></i>D'+String(d+1).padStart(2,'0')+' · '+state.hubs[r.h].id+'</span><span class="stopids">'+r.seq.map(i=>state.orders[i].id).join(' › ')+'</span><span>'+mins(r.latest)+'</span><span>'+(r.meters/1000).toFixed(1)+' km</span>'+icon('arrow')+'</button>').join(''):'<div class="empty">'+(plan?(state.orders.length?'No dispatchable plan for this wave.':'Generate orders to plan a delivery wave.'):'Calculating hub and driver assignments…')+'</div>';
- $('manifest').querySelectorAll('[data-driver]').forEach(b=>b.onclick=()=>driver(+b.dataset.driver));draw()
+map.on('zoomend', styleMapZoom);
+styleMapZoom();
+
+function mapNotice(message) {
+  $('map-notice').textContent = message;
+  $('map-notice').hidden = !message;
 }
-let solveTimer;async function solve(){
- const id=++revision;clearTimeout(solveTimer);plan=null;selected=null;render();
- try{const result=await call({op:'solve',hubs:state.hubs,orders:state.orders,deadline:+$('deadline').value,factor:+$('traffic').value});if(id!==revision)return;plan=result;render();save()}catch(e){if(id===revision){$('status').textContent='Planning failed · '+e.message;toast(e.message)}}
+
+$('basemap').onchange = () => {
+  mapNotice('');
+  if ($('basemap').value === 'streets') streets.addTo(map);
+  else streets.remove();
+  drawOverview();
+};
+streets.on('tileerror', () => {
+  if ($('basemap').value === 'streets') mapNotice('Street tiles are unavailable. The offline overview remains available.');
+});
+streets.on('load', () => {
+  if ($('basemap').value === 'streets' && map.hasLayer(streets) && streets.getContainer()?.querySelector('.leaflet-tile-loaded')) mapNotice('');
+});
+fetch('overview.json').then(response => {
+  if (!response.ok) throw Error('Overview unavailable');
+  return response.json();
+}).then(data => {
+  overview = data;
+  drawOverview();
+}).catch(() => {
+  $('basemap').value = 'streets';
+  $('basemap').onchange();
+});
+new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+
+function committedPhase() {
+  return scenario.evaluated ? 5 : scenario.routing ? 4 : scenario.assignment ? 3 : scenario.demand ? 2 : scenario.placement ? 1 : 0;
 }
-function save(){try{const snapshot={state:structuredClone(state),deadline:+$('deadline').value,factor:$('traffic').value};const key=JSON.stringify(snapshot);if(key!==JSON.stringify(history[0]))history.unshift(snapshot);history=history.slice(0,8);localStorage.setItem('dispatch-lab-revisions-v1',JSON.stringify(history))}catch{}}
-async function mutate(fn){if(busy)return;busy=true;try{await fn()}catch(e){toast(e.message)}finally{busy=false}}
-function orderCount(){const n=Number($('count').value);if($('count').value===''||!Number.isInteger(n)||n<0||n>200)throw Error('Enter an order count from 0 to 200.');return n}
-$('generate').onclick=()=>mutate(async()=>{const count=orderCount(),wave=state.wave+1;const orders=await call({op:'orders',seed:wave,count,hubs:state.hubs});state={...state,wave,orders};fit();await solve()});
-$('append').onclick=()=>mutate(async()=>{if(state.orders.length>=200)throw Error('This wave already contains 200 orders.');const os=await call({op:'orders',seed:state.wave,count:1,start:state.orders.length,hubs:state.hubs});state.orders.push(...os);$('count').value=state.orders.length;await solve()});
-$('minus').onclick=()=>$('count').stepDown();$('plus').onclick=()=>$('count').stepUp();
-$('deadline').oninput=()=>{$('timeval').value=$('deadline').value+' min';revision++;plan=null;render();clearTimeout(solveTimer);solveTimer=setTimeout(solve,300)};$('traffic').onchange=solve;
-const info=(label,val)=>'<div class="info-row"><span>'+label+'</span><b>'+escapeHTML(val)+'</b></div>';
-$('records').onclick=()=>$('navData').click();
-function driver(d){
- const r=plan?.routes[d];if(!r)return;selected=d;draw();const h=state.hubs[r.h];map.fitBounds(r.legs.flat().map(n=>graph.nodes[n]),{padding:[40,40],maxZoom:16});
- dialog('Driver '+String(d+1).padStart(2,'0')+' · '+h.id,'<p>'+escapeHTML(h.name)+' hub · '+r.load+' of 8 parcel units · '+(r.meters/1000).toFixed(2)+' km round trip</p>'+info('Dispatch delay',mins(Math.ceil(h.base+h.beta*h.booked/h.capacity)))+'<div class="scroll"><table><thead><tr><th>Stop</th><th>Order</th><th>Drive</th><th>Service</th><th>Complete</th></tr></thead><tbody>'+r.visits.map((v,j)=>'<tr><td>'+(j+1)+'</td><td>'+state.orders[v.i].id+'</td><td>'+mins(v.drive)+'</td><td>'+mins(state.orders[v.i].service)+'</td><td>'+mins(v.eta)+'</td></tr>').join('')+'</tbody></table></div>'+info('Return leg (dashed on map)',mins(r.back))+info('Back at hub after dispatch starts',mins(r.seconds))+'<div class="dlgbuttons"><button class="primary" id="trace">View numbered route</button><button class="secondary" id="allroutes">Show all routes</button></div>');
- $('trace').onclick=()=>{showRoutes=true;$('routeswitch').checked=true;draw();$('dialog').close();$('map').scrollIntoView({block:'center'})};$('allroutes').onclick=()=>{selected=null;draw();fit();$('dialog').close()}
+const assigned = () => scenario.assignment?.assignments ?? [];
+const active = () => scenario.assignment?.active ?? [];
+const validAssignment = () => ['OPTIMAL', 'FEASIBLE'].includes(scenario.assignment?.status) && assigned().length === scenario.demand?.orders.length && active().length > 0;
+const validRoutes = () => ['OPTIMAL', 'FEASIBLE'].includes(scenario.routing?.status) && scenario.routing.routes.length > 0;
+const warehouseById = id => scenario.placement?.warehouses.find(site => site.id === id);
+const orderById = id => scenario.demand?.orders.find(order => order.id === id);
+const warehouseColor = id => colors[Math.max(0, active().indexOf(id)) % colors.length];
+
+function convexHull(points) {
+  const pointsSorted = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  function chain(source) {
+    const edge = [];
+    for (const pt of source) {
+      while (edge.length > 1 && turn(edge.at(-2), edge.at(-1), pt) <= 0) edge.pop();
+      edge.push(pt);
+    }
+    return edge.slice(0, -1);
+  }
+  return [...chain(pointsSorted), ...chain(pointsSorted.reverse())];
 }
-function orderInfo(i){const o=state.orders[i],a=assignment(i);dialog(o.id+' · '+o.name,'<span class="tag">'+o.source+'</span><h3>Original address</h3><p>'+escapeHTML(o.raw)+'</p><h3>Standardized address</h3><p>'+escapeHTML(o.clean)+'</p>'+info('Parcel units',o.units)+info('Handover',mins(o.service))+info('Confirmed road pin',graph.nodes[o.node].map(v=>v.toFixed(5)).join(', '))+(a?info('Allocation',state.hubs[a.r.h].id+' · Driver '+(a.d+1)+' · Stop '+(a.stop+1))+info('Completion',mins(a.r.visits[a.stop].eta)):'<p>Awaiting a feasible allocation.</p>'))}
-function hubInfo(i){const h=state.hubs[i],rs=(plan?.routes||[]).map((r,d)=>({r,d})).filter(x=>x.r.h===i);dialog(h.id+' · '+h.name,'<span class="tag">'+escapeHTML(h.source)+'</span>'+info('Handling capacity',h.capacity+' units/wave')+info('Background workload',h.booked+' units')+info('Spare handling capacity',(h.capacity-h.booked)+' units')+info('Activity ratio',Math.round(h.booked/h.capacity*100)+'%')+info('Base + congestion sensitivity',h.base+' s + '+h.beta+' s × activity')+info('Allocated orders',rs.reduce((s,x)=>s+x.r.seq.length,0))+info('Drivers assigned',rs.length)+(h.provenance?info('Published role',h.provenance.role)+info('Source date',h.provenance.date)+'<p class="wrap">'+escapeHTML(h.provenance.url)+'</p>':'')+'<label class="fieldlabel" for="hubcap">Handling capacity (units per wave)</label><input class="field" id="hubcap" type="number" min="1" max="500" value="'+h.capacity+'"><label class="fieldlabel" for="booked">Background units</label><input class="field" id="booked" type="number" min="0" max="'+h.capacity+'" value="'+h.booked+'"><div class="dlgbuttons"><button class="primary" id="rebook">Update workload</button></div>'+rs.map(x=>'<button class="record" data-r="'+x.d+'">Driver '+(x.d+1)+' · '+x.r.seq.map(j=>state.orders[j].id).join(' › ')+'</button>').join(''));$('rebook').onclick=()=>{if(!$('hubcap').reportValidity()||!$('hubcap').value)return;$('booked').max=$('hubcap').value;if(!$('booked').reportValidity()||$('booked').value==='')return;h.capacity=+$('hubcap').value;h.booked=+$('booked').value;$('dialog').close();solve()};document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>driver(+b.dataset.r))}
-function scenario(){
- dialog('New scenario','<p>Choose a seed and candidate count to create a reproducible Bengaluru delivery wave.</p><label class="fieldlabel" for="seed">Scenario seed</label><input class="field" id="seed" type="number" min="1" max="999999" value="'+(1+Math.floor(Math.random()*999998))+'"><label class="fieldlabel" for="hcount">Candidate hubs</label><input class="field" id="hcount" type="number" min="1" max="10" value="'+(state.hubs.length||6)+'"><div class="dlgbuttons"><button class="primary" id="newwave">Create scenario</button><button class="secondary" id="demo">Load classroom demo</button></div><details><summary>Import published service locations</summary><p class="muted">Upload a JSON array with name, lat, lon, role, date and https source url for each site. Up to ten unique central Bengaluru sites are admitted as candidate proxies.</p><input id="sitefile" type="file" accept=".json,application/json"><p id="importmsg"></p></details><h3>Recent revisions</h3>'+history.slice(0,6).map((s,i)=>'<button class="record" data-replay="'+i+'">Seed '+s.state.seed+' · '+s.state.orders.length+' orders · '+s.deadline+' min · '+(s.factor==='1'?'Normal':'Peak')+'</button>').join(''));
- $('sitefile').onchange=()=>mutate(async()=>{try{const rows=JSON.parse(await $('sitefile').files[0].text());const result=await call({op:'import',rows});const seed=+$('seed').value||375;const orders=await call({op:'orders',hubs:result.hubs,seed,count:orderCount()});state={seed,wave:seed,hubs:result.hubs,orders};$('dialog').close();fit();toast(result.hubs.length+' locations imported · '+result.rejected+' rows excluded');await solve()}catch(e){$('importmsg').textContent=e.message}});
- $('newwave').onclick=()=>mutate(async()=>{if(!$('seed').reportValidity()||!$('hcount').reportValidity()||!$('seed').value||!$('hcount').value)return;const seed=+$('seed').value,count=+$('hcount').value,n=orderCount();const hubs=await call({op:'hubs',seed,count});const orders=await call({op:'orders',hubs,seed,count:n});state={seed,wave:seed,hubs,orders};$('dialog').close();fit();await solve()});
- $('demo').onclick=async()=>{const d=await fetch('demo.json').then(r=>r.json());apply(d);$('dialog').close();save()};document.querySelectorAll('[data-replay]').forEach(b=>b.onclick=()=>{const s=history[+b.dataset.replay];apply(s);$('dialog').close();solve()})
+
+function warehouseZone(sites) {
+  // A small visual margin keeps singleton and collinear assignments visible.
+  const expanded = sites.flatMap(([lat, lon]) =>
+    Array.from({length: 8}, (_, i) => [lat + 0.0014 * Math.sin(Math.PI * i / 4), lon + 0.00145 * Math.cos(Math.PI * i / 4)]));
+  return convexHull(expanded);
 }
-function apply(d){revision++;clearTimeout(solveTimer);state=structuredClone(d.state);plan=d.plan||null;selected=null;$('deadline').value=d.deadline;$('timeval').value=d.deadline+' min';$('traffic').value=d.factor;$('count').value=state.orders.length;fit();render()}
-$('scenario').onclick=scenario;
-function manualForm(){
- dialog('Add an address','<label class="fieldlabel" for="raw">Original Indian address</label><textarea id="raw" class="field" rows="3" placeholder="Flat 302, 2nd ne cross, nr. Hanuman Temple, Koramangla, Bangalore - 95"></textarea><div id="clean"></div><div class="dlgbuttons"><button class="primary" id="preview">Standardize address</button></div>');$('raw').value=addressText;
- $('preview').onclick=async()=>{const raw=$('raw').value.trim();if(!raw)return toast('Enter an address first.');try{const n=await call({op:'normalize',raw});if($('raw').value.trim()!==raw)return;addressText=raw;$('clean').innerHTML='<h3>Standardized address</h3><p>'+escapeHTML(n.clean)+'</p><p class="hint">'+escapeHTML(n.warning)+'</p><button class="secondary" id="pick">Choose delivery pin</button>';$('pick').onclick=()=>{mapPicking=true;$('dialog').close();$('mapnotice').textContent='Click a road to place the delivery pin · Esc to cancel';$('mapnotice').style.display='block';$('map').scrollIntoView({block:'center'})}}catch(e){toast(e.message)}};
- $('raw').oninput=()=>{$('clean').innerHTML=''}
+
+function hoverLabel(marker, label, offset = -3) {
+  marker.bindTooltip(html(label), {direction: 'top', offset: [0, offset], opacity: 1});
+  return marker;
 }
-$('manual').onclick=()=>{addressText='';manualForm()};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mapPicking){mapPicking=false;$('mapnotice').style.display='none'}});
-map.on('click',async e=>{if(!mapPicking)return;mapPicking=false;$('mapnotice').style.display='none';if(state.orders.length>=200)return toast('Wave limit is 200 orders.');try{const [o]=await call({op:'orders',hubs:state.hubs,seed:state.wave,start:state.orders.length,count:1,manual:[e.latlng.lat,e.latlng.lng,addressText]});const pt=graph.nodes[o.node];dialog('Confirm delivery pin','<p>'+escapeHTML(o.clean)+'</p>'+info('Selected pin',e.latlng.lat.toFixed(5)+', '+e.latlng.lng.toFixed(5))+info('Snapped road pin',pt.map(x=>x.toFixed(5)).join(', '))+info('Snap distance',Math.round(map.distance(e.latlng,pt))+' m')+'<div class="dlgbuttons"><button class="primary" id="confirm">Confirm & add order</button><button class="secondary" id="edit">Edit address</button></div>');$('edit').onclick=manualForm;$('confirm').onclick=()=>{state.orders.push(o);$('count').value=state.orders.length;$('dialog').close();solve()}}catch(err){toast(err.message);manualForm()}});
-function compare(){if(!plan)return toast('Wait for the current solve.');const names=['Nearest hub, single trips','Nearest hub, consolidated','Joint hub & driver plan'];const measures=[['served','Orders served'],['hubs','Active hubs'],['drivers','Drivers'],['km','Round-trip km'],['latest','Last handover'],['cost','Cost (₹)'],['util','Load used (%)']];const options=[...plan.baselines,plan.metrics];dialog('Compare dispatch plans','<p>Same '+state.orders.length+' orders, '+$('deadline').value+'-minute promise and traffic profile. Compare coverage before cost.</p><div class="scroll"><table><thead><tr><th>Measure</th>'+names.map(n=>'<th>'+n+'</th>').join('')+'</tr></thead><tbody>'+measures.map(([k,l])=>'<tr><th>'+l+'</th>'+options.map((m,i)=>'<td>'+(i===2&&plan.reason?'—':k==='latest'?mins(m[k]):m[k])+'</td>').join('')+'</tr>').join('')+'</tbody></table></div><p class="hint">'+escapeHTML(plan.status)+' · capacity lower bound '+plan.hubBound+' hubs · solver search '+plan.elapsed+' s.</p>')}
-$('compare').onclick=compare;
-function notes(){dialog('Model & data notes','<h3>Facility location and fleet sizing</h3><p>All orders release together. The model first minimizes active hubs, then drivers, then latest handover, then round-trip distance. One driver carries up to 8 parcel units on one trip.</p><h3>Hub activity and arrival times</h3><p>Activity = booked units ÷ capacity. Dispatch delay = ceil(60 + 150 × activity) seconds. Every stop adds directed road travel and its own handover time. The deadline applies at completed handover. Return travel counts toward cost.</p><h3>Roads and demand</h3><p>Bundled Bengaluru streets come from OpenStreetMap. Dijkstra measures each hub’s 5 km outbound road catchment and chooses fastest paths using illustrative road-class speeds of 18–42 km/h. Peak traffic multiplies travel time by 1.45. Candidate hubs and parcel orders are synthetic.</p><p>Route, stop and parcel records follow the structure used in the <a href="https://doi.org/10.1287/trsc.2022.1173">Amazon routing study</a> and <a href="https://arxiv.org/abs/2306.10675">LaDe dataset</a>. All loads and handover durations are teaching assumptions.</p><h3>Interpreting the result</h3><p>For up to 14 orders, the solver enumerates feasible ordered trips and searches exact route covers under a 2.2-second budget. “Proven optimum” requires a complete search. Larger or timed-out cases use the best feasible plan found by subset search and route insertion. “Search limit” means feasibility remains unresolved.</p><h3>Illustrative transport cost</h3><p>₹100 per active hub + ₹90 per driver-hour + ₹100 per litre at 40 km/litre. Driver-hours include dispatch, service and the return leg.</p><p><a href="graph-source.json" target="_blank">Road data provenance</a> · <a href="MAP-DATA.txt" target="_blank">Snapshot and rebuild notes</a> · <a href="https://www.openstreetmap.org/copyright">OpenStreetMap attribution and licence</a></p>')}
-$('notes').onclick=$('navInfo').onclick=notes;$('navPlan').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});$('navRoutes').onclick=()=>$('dispatch').scrollIntoView({block:'start',behavior:'smooth'});
-$('navData').onclick=()=>{dialog('Scenario records','<p>Seed '+state.seed+' · demand seed '+state.wave+'</p><button class="secondary" id="export">Download scenario JSON</button><h3>Candidate hubs</h3>'+state.hubs.map((h,i)=>'<button class="record" data-hi="'+i+'">'+h.id+' · '+escapeHTML(h.name)+'</button>').join('')+'<h3>Orders</h3>'+state.orders.map((o,i)=>'<button class="record" data-oi="'+i+'">'+o.id+' · '+escapeHTML(o.name)+' · '+o.units+' units</button>').join(''));document.querySelectorAll('[data-hi]').forEach(b=>b.onclick=()=>hubInfo(+b.dataset.hi));document.querySelectorAll('[data-oi]').forEach(b=>b.onclick=()=>orderInfo(+b.dataset.oi));$('export').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({state,plan,deadline:+$('deadline').value,factor:$('traffic').value,source:graph.source},null,2)],{type:'application/json'}));a.download='dispatch-lab-'+state.seed+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}};
-(async()=>{try{render();const [g,d]=await Promise.all([fetch('graph.json').then(r=>r.json()),fetch('demo.json').then(r=>r.json())]);graph=g;prepareRoads();$('mapnotice').style.display='none';try{history=JSON.parse(localStorage.getItem('dispatch-lab-revisions-v1')||'[]')}catch{}apply(d);save();if(['127.0.0.1','localhost'].includes(location.hostname)){try{native=(await fetch('/api/native').then(r=>r.text()))==='parcel-atlas-native'}catch{}}}catch(e){$('mapnotice').textContent='Could not load the study network. Reload the page.';toast(e.message)}})();
+
+function sourceNote(site) {
+  let link;
+  try {
+    const url = new URL(site.sourceUrl);
+    if (url.protocol === 'https:') link = url.href;
+  } catch {
+    // Some synthetic or older records have no source URL.
+  }
+  if (!site.source) return '';
+  return '<p>' + (link ? '<a target="_blank" rel="noopener" href="' + html(link) + '">' + html(site.source) + '</a>' : html(site.source)) + '</p>';
+}
+
+function drawScenario() {
+  for (const layer of [zones, routeLines, orders, warehouses]) layer.clearLayers();
+  const candidates = scenario.placement?.warehouses ?? [];
+  const orderList = scenario.demand?.orders ?? [];
+  const assignmentByOrder = new Map(assigned().map(row => [row.orderId, row.warehouseId]));
+  const routeStops = new Map((scenario.routing?.routes ?? []).flatMap((route, i) => route.orderIds.map((id, stop) => [id, {i, stop}])));
+  $('fit-scenario').hidden = !candidates.length;
+  $('show-zones').parentElement.hidden = !active().length;
+  $('show-routes').parentElement.hidden = !scenario.routing?.routes.length;
+
+  for (const site of candidates) {
+    const isActive = active().includes(site.id);
+    const color = isActive ? warehouseColor(site.id) : '#254939';
+    const served = orderList.filter(order => assignmentByOrder.get(order.id) === site.id);
+    if (isActive && $('show-zones').checked && served.length) {
+      const polygon = L.polygon(warehouseZone([point(site), ...served.map(point)]), {
+        pane: 'zonesPane', color, weight: 1.3, dashArray: '5 4', opacity: 0.62, fillColor: color, fillOpacity: 0.16
+      }).addTo(zones);
+      hoverLabel(polygon, site.name + ' · ' + plural(served.length, 'assigned order'));
+    }
+    const marker = L.marker(point(site), {
+      icon: L.divIcon({
+        className: 'warehouse-pin',
+        html: '<span class="' + (isActive ? 'active' : '') + '" style="--pin:' + color + '">' + icon('hub') + '</span>',
+        iconSize: [30, 30], iconAnchor: [15, 15]
+      }),
+      title: site.name, alt: site.name, zIndexOffset: 50
+    }).addTo(warehouses);
+    hoverLabel(marker, site.id + ' · ' + site.name, -12).bindPopup(
+      '<strong>' + html(site.name) + '</strong><p>' + html(site.id) + ' · ' +
+      (isActive ? plural(served.length, 'assigned order') : scenario.assignment ? 'Standby' : 'Candidate') +
+      '</p>' + (Number.isFinite(site.capacity) ? '<p>' + number(site.capacity) + ' capacity units' + (site.booked ? ' · ' + site.booked + ' booked' : '') + '</p>' : '') +
+      sourceNote(site));
+  }
+
+  if ($('show-routes').checked) {
+    (scenario.routing?.routes ?? []).forEach((route, i) => {
+      const focused = selectedRoute === i;
+      const show = focused || selectedRoute === null;
+      const pathStyle = {pane: 'routesPane', lineCap: 'round', lineJoin: 'round'};
+      if (show) L.polyline(route.points, {...pathStyle, interactive: false, color: '#fff', weight: focused ? 9 : 6, opacity: 0.86}).addTo(routeLines);
+      const line = L.polyline(route.points, {...pathStyle, color: warehouseColor(route.warehouseId), weight: focused ? 5 : 3, opacity: show ? 0.95 : 0.16}).addTo(routeLines);
+      hoverLabel(line, 'Driver ' + (i + 1) + ' · ' + plural(route.orderIds.length, 'stop'));
+      line.on('click', () => focusRoute(i, false));
+    });
+  }
+
+  for (const order of orderList) {
+    const owner = assignmentByOrder.get(order.id);
+    const stop = routeStops.get(order.id);
+    const onSelected = selectedRoute !== null && stop?.i === selectedRoute;
+    const color = owner ? warehouseColor(owner) : '#bb571a';
+    const tooltip = order.id + (stop ? ' · Driver ' + (stop.i + 1) + ', stop ' + (stop.stop + 1) : owner ? ' · ' + owner : '');
+    const destination = order.clean || order.address || order.name;
+    const popup = '<strong>' + html(order.id) + '</strong>' +
+       (destination ? '<p>' + html(destination) + '</p>' : '') +
+       '<p>' + (owner ? html(warehouseById(owner)?.name ?? owner) : 'Unassigned') +
+       (order.units ? ' · Load ' + html(order.units) + ' units' : '') + '</p>';
+    if (onSelected) {
+      hoverLabel(L.marker(point(order), {icon: L.divIcon({
+        className: 'stop-pin', html: '<span style="--pin:' + color + '">' + (stop.stop + 1) + '</span>',
+        iconSize: [23, 23], iconAnchor: [11, 11]
+      }), title: tooltip, alt: tooltip, zIndexOffset: 25}).addTo(orders), tooltip, -8).bindPopup(popup);
+    } else {
+      hoverLabel(L.circleMarker(point(order), {
+        pane: 'ordersPane', radius: owner ? 4.4 : 4.8, stroke: true, color: '#fffdfa', weight: 1.35, fillColor: color,
+        opacity: selectedRoute === null ? 1 : 0.4, fillOpacity: selectedRoute === null ? 0.9 : 0.36
+      }).addTo(orders), tooltip).bindPopup(popup);
+    }
+  }
+}
+
+function progress() {
+  return [Boolean(scenario.placement), Boolean(scenario.demand), validAssignment(), validRoutes(), scenario.evaluated];
+}
+
+function refreshWorkflow() {
+  const complete = progress();
+  const unlocked = [true, complete[0], complete[1], complete[2], complete[3]];
+  phases.forEach((phase, i) => {
+    const expanded = opened === i + 1;
+    const toggle = phase.querySelector('.phase-toggle');
+    toggle.disabled = !unlocked[i] || busy;
+    toggle.setAttribute('aria-expanded', String(expanded));
+    phase.querySelector('.phase-body').hidden = !expanded;
+    phase.querySelector('fieldset').disabled = busy;
+    phase.querySelector('.phase-number').textContent = complete[i] ? '✓' : String(i + 1);
+    phase.classList.toggle('done', complete[i]);
+    phase.classList.toggle('current', expanded);
+  });
+  $('progress-count').textContent = complete.filter(Boolean).length + ' / 5';
+  $('reset').hidden = !committedPhase();
+  $('reset').disabled = busy;
+  if (scenario.demand) {
+    $('assignment-context').textContent = plural(scenario.demand.orders.length, 'order') + ' in the current wave';
+  }
+}
+
+function feedback(phase, message, kind = '') {
+  const node = document.querySelector('[data-feedback="' + phase + '"]');
+  node.className = 'phase-feedback ' + kind;
+  node.textContent = message;
+}
+function clearFeedback(from = 1) {
+  for (let phase = from; phase <= 5; phase++) feedback(phase, '');
+}
+function announce(message) {
+  $('announcement').textContent = message;
+}
+function openPhase(phase, focus = false) {
+  opened = phase;
+  refreshWorkflow();
+  if (focus) phases[phase - 1].querySelector('.phase-toggle').focus({preventScroll: true});
+}
+
+function formValues(form) {
+  const values = {};
+  for (const input of form.elements) {
+    if (!input.name) continue;
+    values[input.name] = input.type === 'number' ? input.valueAsNumber : input.value;
+  }
+  return values;
+}
+
+async function post(payload, endpoint = 'planner') {
+  const response = await fetch('/api/' + endpoint, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+  });
+  const type = response.headers.get('Content-Type') || '';
+  if (!type.includes('application/json')) throw Error('Start the local planner with python parcel-atlas/start.py to run this phase.');
+  const body = await response.json();
+  if (!response.ok || body.error) throw Error(body.error || 'The planner could not complete the request.');
+  return body.result;
+}
+
+function stopPicking() {
+  manualAddress = null;
+  $('map').classList.remove('picking');
+  mapNotice('');
+}
+
+function clearDownstream(phase) {
+  if (phase <= 1) scenario.demand = null;
+  if (phase <= 2) scenario.assignment = null;
+  if (phase <= 3) scenario.routing = null;
+  if (phase <= 4) scenario.evaluated = false;
+  selectedRoute = null;
+  clearFeedback(phase + 1);
+  stopPicking();
+}
+
+async function runPhase(phase, fields, {add = false, manual = null} = {}) {
+  if (busy) return;
+  if (phase === 5) {
+    scenario.evaluated = true;
+    feedback(5, 'Evaluation ready. Export the scenario from the results.');
+    render();
+    $('result-summary').scrollIntoView({block: 'nearest'});
+    return;
+  }
+  const problem = {phase, ...fields};
+  if (phase > 1) problem.warehouses = scenario.placement.warehouses;
+  if (phase > 2) {
+    const {orders: wave, minutes, traffic} = scenario.demand;
+    Object.assign(problem, {orders: wave, minutes, traffic}, phase === 3 ? fields : {});
+  }
+  if (phase === 4) problem.assignment = scenario.assignment;
+  if (add) {
+    const {orders: wave, seed, minutes, traffic} = scenario.demand;
+    Object.assign(problem, {count: 1, start: wave.length, orders: wave, seed, minutes, traffic});
+    if (manual) problem.manual = manual;
+  }
+  const workingMessages = {
+    1: 'Choosing sites across Bengaluru…',
+    2: 'Sampling deliveries on the road network…',
+    3: 'Checking constraints and minimizing active warehouses…',
+    4: 'Computing road paths and solving driver routes…'
+  };
+  busy = true;
+  let fitGenerated = false;
+  refreshWorkflow();
+  feedback(phase, workingMessages[phase], 'working');
+  announce(workingMessages[phase]);
+  try {
+    const result = await post(problem);
+    clearDownstream(phase);
+    if (phase === 1) {
+      scenario.placement = {...fields, ...result};
+      feedback(phase, plural(result.warehouses.length, 'candidate') + ' placed on the map.');
+      opened = 2;
+      fitGenerated = true;
+    } else if (phase === 2) {
+      scenario.demand = add ?
+        {...scenario.demand, ...result, orders: [...scenario.demand.orders, ...result.orders]} :
+        {...fields, ...result};
+      if (!add) {
+        $('solve-minutes').value = scenario.demand.minutes;
+        $('solve-traffic').value = scenario.demand.traffic;
+      }
+      feedback(phase, plural(scenario.demand.orders.length, 'order') + ' ready for assignment.');
+      opened = 3;
+      fitGenerated = !add;
+    } else if (phase === 3) {
+      scenario.demand.minutes = problem.minutes;
+      scenario.demand.traffic = problem.traffic;
+      scenario.assignment = result;
+      if (validAssignment()) {
+        feedback(phase, plural(result.active.length, 'warehouse') + ' activated.');
+        opened = 4;
+      } else {
+        feedback(phase, result.reason || 'The solver did not return a complete assignment.', 'error');
+      }
+    } else {
+      scenario.routing = result;
+      if (validRoutes()) {
+        feedback(phase, plural(result.routes.length, 'driver route') + ' planned.');
+        opened = 5;
+      } else {
+        feedback(phase, result.reason || 'The solver did not return feasible driver routes.', 'error');
+      }
+    }
+    saveRevision();
+    announce(document.querySelector('[data-feedback="' + phase + '"]').textContent);
+  } catch (error) {
+    feedback(phase, error.message, 'error');
+    announce(error.message);
+  } finally {
+    busy = false;
+    render();
+    if (fitGenerated) $('fit-scenario').click();
+    if (opened !== phase) openPhase(opened, true);
+  }
+}
+
+phases.forEach((element, i) => {
+  element.querySelector('.phase-toggle').onclick = () => openPhase(i + 1);
+  element.querySelector('form').onsubmit = event => {
+    event.preventDefault();
+    runPhase(i + 1, formValues(event.currentTarget));
+  };
+});
+document.querySelectorAll('[data-seed]').forEach(button => button.onclick = () => {
+  $(button.dataset.seed).value = crypto.getRandomValues(new Uint32Array(1))[0] % 2147483647;
+});
+for (const id of ['solve-minutes', 'solve-traffic', 'fuel', 'mileage', 'wages', 'site-cost']) {
+  $(id).addEventListener('input', () => {
+    const assignmentChanged = id.startsWith('solve-');
+    if (assignmentChanged ? !scenario.assignment : !scenario.routing) return;
+    clearDownstream(assignmentChanged ? 2 : 3);
+    feedback(assignmentChanged ? 3 : 4, 'Settings changed. Run this phase to update the results.');
+    render();
+  });
+}
+const modes = {
+  planned: 'Distribute candidate warehouses across major delivery corridors.',
+  random: 'Pick seeded candidate sites with a minimum spacing.',
+  instamart: 'A sample of up to 11 mapped pins, reported pins and approximate localities. Capacities are simulated.'
+};
+$('mode').onchange = () => {
+  const mode = $('mode').value;
+  $('placement-help').textContent = modes[mode];
+  const count = $('warehouse-count');
+  count.max = mode === 'instamart' ? 11 : 24;
+  if (count.valueAsNumber > Number(count.max)) count.value = count.max;
+};
+$('reset').onclick = () => {
+  scenario = emptyScenario();
+  clearDownstream(1);
+  clearFeedback();
+  opened = 1;
+  render();
+  $('fit-city').click();
+  openPhase(1, true);
+};
+
+function statusBadge(result, purpose) {
+  const labels = {OPTIMAL: 'Proven optimum', FEASIBLE: 'Best feasible found', INFEASIBLE: 'Infeasible', UNKNOWN: 'No result within limit'};
+  const status = result.status;
+  return '<div class="solver-caption"><span class="badge ' + (status === 'OPTIMAL' ? 'success' : status === 'FEASIBLE' ? 'limited' : 'failed') + '">' +
+    html(labels[status] || status) + '</span>' +
+    (Number.isFinite(result.bound) ? '<span>Lower bound ' + result.bound + ' ' + html(purpose) + '</span>' : '') +
+    (Number.isFinite(result.elapsedSeconds) ? '<span>' + number(result.elapsedSeconds) + ' s run time</span>' : '') + '</div>';
+}
+
+function placementView() {
+  const {warehouses: sites, seed, mode} = scenario.placement;
+  return '<div class="result-section"><div class="result-heading"><div><h3>Warehouse candidates</h3><p>' +
+    plural(sites.length, 'site') + ' · Placement seed ' + html(seed) +
+    (mode === 'instamart' ? ' · Approximate reported locations with simulated capacities' : '') + '</p></div></div>' +
+    '<div class="warehouse-list">' + sites.map((site, i) => '<button type="button" class="site-button" data-site="' + i +
+      '"><span class="site-icon">' + icon('hub') + '</span><span><strong>' + html(site.name) + '</strong><small>' + html(site.id) +
+      ' · ' + (Number.isFinite(site.capacity) ? site.capacity - (site.booked || 0) + ' available units' : 'Candidate') + '</small></span>' +
+      icon('arrow') + '</button>').join('') + '</div></div>';
+}
+
+function demandView() {
+  const {orders: wave, seed, minutes, traffic} = scenario.demand;
+  return '<div class="result-section"><div class="result-heading"><div><h3>Delivery wave</h3><p>' +
+    plural(wave.length, 'order') + ' · Demand seed ' + html(seed) + ' · ' + html(minutes) + ' min · ' + html(traffic) + ' traffic</p></div>' +
+    '<div class="inline-actions"><button type="button" class="secondary" id="append-order"' + (busy || wave.length >= 200 ? ' disabled' : '') + '>Add random order</button>' +
+    '<button type="button" class="secondary" id="manual-order"' + (busy || wave.length >= 200 ? ' disabled' : '') + '>' + icon('pin') + ' Enter address</button></div></div>' +
+    '<details><summary>View delivery stops</summary><div class="data-scroll"><table><thead><tr><th scope="col">Order</th><th scope="col">Location</th><th scope="col">Load</th><th scope="col">Handover</th></tr></thead><tbody>' +
+    wave.map((order, i) => '<tr><th scope="row"><button class="table-link" type="button" data-order="' + i + '">' + html(order.id) + '</button></th><td>' +
+      html(order.clean || order.address || order.name || point(order).map(value => value.toFixed(5)).join(', ')) + '</td><td>' + html(order.units ?? '—') +
+      '</td><td>' + (order.service == null ? '—' : html(order.service) + ' s') + '</td></tr>').join('') + '</tbody></table></div></details></div>';
+}
+
+function assignmentView() {
+  const assignment = scenario.assignment;
+  const counts = new Map();
+  assigned().forEach(row => counts.set(row.warehouseId, (counts.get(row.warehouseId) || 0) + 1));
+  const labels = active().map(id => '<li><i style="--zone:' + warehouseColor(id) + '"></i><strong>' + html(warehouseById(id)?.name ?? id) +
+    '</strong><span>' + plural(counts.get(id) ?? 0, 'order') + '</span></li>').join('');
+  return '<div class="result-section"><div class="result-heading"><div><h3>Warehouse assignment</h3><p>' +
+    plural(assigned().length, 'assigned order') + ' · ' + plural(active().length, 'active warehouse') + '</p></div>' +
+    statusBadge(assignment, 'warehouses') + '</div>' + (assignment.reason ? '<p class="message">' + html(assignment.reason) + '</p>' : '') +
+    (Array.isArray(assignment.uncovered) && assignment.uncovered.length ? '<p class="message">Uncovered orders: ' + html(assignment.uncovered.join(', ')) + '</p>' : '') +
+    (labels ? '<ul class="zone-list">' + labels + '</ul><p class="fineprint">Shaded zones enclose the assigned order pins. Road reach is enforced by the solver.</p>' : '') + '</div>';
+}
+
+function comparisonView() {
+  const {baseline, optimized, assumptions, savings} = scenario.routing;
+  const rows = [
+    ['Driver trips', 'drivers', val => val],
+    ['Round-trip distance', 'km', val => number(val) + ' km'],
+    ['Operating time', 'minutes', val => number(val) + ' min'],
+    ['Fuel cost', 'fuelCost', money],
+    ['Driver cost', 'driverCost', money],
+    ['Warehouse cost', 'warehouseCost', money],
+    ['Estimated cost', 'cost', money]
+  ];
+  const percent = baseline.cost ? savings / baseline.cost * 100 : null;
+  return '<div class="comparison"><div class="savings-panel"><span>Estimated delivery savings</span><strong>' + money(savings) +
+    '</strong>' + (percent === null ? '' : '<small>' + number(percent) + '% of single-order trip cost</small>') +
+    '</div><div class="data-scroll"><table class="comparison-table"><thead><tr><th scope="col">Measure</th><th scope="col">Single-order trips</th><th scope="col">Optimized routes</th></tr></thead><tbody>' +
+    rows.map(([label, key, format]) => '<tr><th scope="row">' + label + '</th><td>' + html(format(baseline[key])) + '</td><td>' + html(format(optimized[key])) + '</td></tr>').join('') +
+    '</tbody></table></div></div><p class="fineprint">Both plans cover the same orders from the assigned warehouses. Costs include dispatch, doorstep handover and return travel. Inputs were ' +
+    money(assumptions.fuelPrice) + '/L fuel, ' + number(assumptions.mileage) + ' km/L, ' +
+    money(assumptions.driverRate) + '/driver-hour and ' + money(assumptions.warehouseCost) + ' per active warehouse per wave.</p>';
+}
+
+function routeView() {
+  const routing = scenario.routing;
+  const details = routing.routes.map((route, i) => {
+    const stops = route.orderIds.map((id, stop) => {
+      const order = orderById(id);
+      const destination = order?.clean || order?.address || order?.name;
+      return '<li><span><strong>' + html(id) + '</strong>' + (destination ? ' · ' + html(destination) : '') + '</span><span>' + number(route.etas[stop]) + ' min</span></li>';
+    }).join('');
+    return '<details class="route-detail" ' + (selectedRoute === i ? 'open' : '') + '><summary><i style="--route:' + warehouseColor(route.warehouseId) +
+      '"></i><strong>Driver ' + (i + 1) + '</strong><span>' + html(warehouseById(route.warehouseId)?.name ?? route.warehouseId) + ' · ' +
+      plural(route.orderIds.length, 'stop') + ' · ' + number(route.km) + ' km</span></summary><div><ol>' + stops +
+      '</ol><p class="fineprint">Return to warehouse · ' + number(route.minutes) + ' min total</p><button class="secondary" type="button" data-route="' +
+      i + '">' + icon('map') + ' Show on map</button></div></details>';
+  }).join('');
+  return '<div class="result-section"><div class="result-heading"><div><h3>Driver routes and cost comparison</h3><p>' +
+    plural(routing.routes.length, 'route') + ' for the selected warehouse assignment</p></div>' +
+    statusBadge(routing, 'drivers') + '</div>' + (routing.reason ? '<p class="message">' + html(routing.reason) + '</p>' : '') +
+    (validRoutes() ? comparisonView() + '<div class="manifest-heading"><h4>Route manifest</h4><button class="secondary" id="all-routes" type="button"' +
+      (selectedRoute === null ? ' hidden' : '') + '>Show all routes</button></div><div class="route-list">' + details + '</div>' : '') + '</div>';
+}
+
+function evaluationView() {
+  const {assignment, routing, demand} = scenario;
+  const alternatives = [['Nearest warehouse, single-order trips', routing.nearestBaseline], ['Nearest warehouse, consolidated trips', routing.nearestConsolidated]].filter(([, row]) => row);
+  const benchmark = alternatives.length ? '<details><summary>Nearest-warehouse baselines</summary><div class="data-scroll"><table><thead><tr>' +
+    '<th scope="col">Baseline</th><th scope="col">Orders covered</th><th scope="col">Drivers</th><th scope="col">Estimated cost</th></tr></thead><tbody>' +
+    alternatives.map(([label, row]) => '<tr><th scope="row">' + label + '</th><td>' + number(row.served) + ' / ' + demand.orders.length + '</td><td>' +
+      number(row.drivers) + '</td><td>' + money(row.cost) + '</td></tr>').join('') +
+    '</tbody></table></div><p class="fineprint">Coverage may differ when orders are independently assigned to their nearest warehouse.</p></details>' : '';
+  return '<div class="result-section"><div class="result-heading"><div><h3>Scenario evaluation</h3><p>' +
+    plural(demand.orders.length, 'order') + ' covered by ' + plural(routing.routes.length, 'driver') + '</p></div>' +
+    '<button type="button" class="secondary" id="export-scenario">' + icon('layers') + ' Download scenario JSON</button></div>' +
+    '<div class="evaluation-grid"><div><span>Warehouse solver</span><strong>' + html(assignment.status) + '</strong></div><div><span>Driver solver</span><strong>' +
+    html(routing.status) + '</strong></div><div><span>Latest handover</span><strong>' +
+    number(Math.max(0, ...routing.routes.flatMap(route => route.etas))) + ' min</strong></div><div><span>Cost change</span><strong>' +
+    money(routing.savings) + ' saved</strong></div></div>' + benchmark +
+    '<p class="fineprint">The export contains inputs, assignments, road paths, travel times and cost assumptions. <a href="evaluation.json">View the bundled benchmark results</a>.</p></div>';
+}
+
+function displayMetric(id, value) {
+  $('metric-' + id).textContent = value ?? '—';
+}
+function render() {
+  refreshWorkflow();
+  drawScenario();
+  displayMetric('candidates', scenario.placement?.warehouses.length);
+  displayMetric('orders', scenario.demand?.orders.length);
+  displayMetric('drivers', validRoutes() ? scenario.routing.routes.length : null);
+  displayMetric('savings', validRoutes() ? money(scenario.routing.savings) : null);
+  if (!scenario.placement) {
+    $('result-summary').textContent = 'Waiting for a scenario';
+    $('result-body').innerHTML = '<div class="empty"><span class="section-icon">' + icon('route') + '</span><strong>Start with warehouse placement</strong>' +
+      '<p>Generated warehouses, orders, assignments, and driver routes appear here as you complete each phase.</p></div>';
+    return;
+  }
+  $('result-summary').textContent = ['','Candidates ready','Demand ready','Warehouse solve complete','Routing solve complete','Evaluation ready'][committedPhase()];
+  $('result-body').innerHTML = [
+    scenario.evaluated && evaluationView(), scenario.routing && routeView(), scenario.assignment && assignmentView(),
+    scenario.demand && demandView(), placementView()
+  ].filter(Boolean).join('');
+  document.querySelectorAll('[data-site]').forEach(button => button.onclick = () => {
+    const site = scenario.placement.warehouses[Number(button.dataset.site)];
+    map.setView(point(site), 13);
+    $('map').scrollIntoView({block: 'center'});
+  });
+  document.querySelectorAll('[data-order]').forEach(button => button.onclick = () => {
+    const order = scenario.demand.orders[Number(button.dataset.order)];
+    map.setView(point(order), 15);
+    $('map').scrollIntoView({block: 'center'});
+  });
+  document.querySelectorAll('[data-route]').forEach(button => button.onclick = () => focusRoute(Number(button.dataset.route), true));
+  if ($('all-routes')) $('all-routes').onclick = () => {
+    selectedRoute = null;
+    drawScenario();
+    $('all-routes').hidden = true;
+  };
+  if ($('append-order')) $('append-order').onclick = () => {
+    openPhase(2);
+    runPhase(2, {}, {add: true});
+  };
+  if ($('manual-order')) $('manual-order').onclick = openAddress;
+  if ($('export-scenario')) $('export-scenario').onclick = downloadScenario;
+}
+
+function focusRoute(i, scroll) {
+  selectedRoute = i;
+  $('show-routes').checked = true;
+  drawScenario();
+  if (scroll) {
+    const bounds = L.latLngBounds(scenario.routing.routes[i].points);
+    if (bounds.isValid()) map.fitBounds(bounds, {padding: [35, 35], maxZoom: 16});
+    $('map').scrollIntoView({block: 'center'});
+  }
+  const manifest = document.querySelector('[data-route="' + i + '"]')?.closest('details');
+  if (manifest) manifest.open = true;
+  if ($('all-routes')) $('all-routes').hidden = false;
+}
+
+
+function showDialog(title, content) {
+  $('dialog-title').textContent = title;
+  $('dialog-content').innerHTML = content;
+  if (!$('dialog').open) $('dialog').showModal();
+}
+$('close-dialog').onclick = () => $('dialog').close();
+
+function openAddress() {
+  if (busy) return;
+  showDialog('Enter a delivery address',
+    '<form id="address-form"><label for="address">Original address</label><textarea id="address" maxlength="500" rows="3" required placeholder="Flat 302, 2nd Main, Koramangala, Bengaluru"></textarea>' +
+    '<button class="primary" type="submit">Review address</button></form><div id="address-review" role="status"></div>');
+  $('address-form').onsubmit = async event => {
+    event.preventDefault();
+    const raw = $('address').value.trim();
+    if (!raw) return;
+    const button = event.currentTarget.querySelector('button');
+    button.disabled = true;
+    try {
+      const review = await post({op: 'normalize', raw}, 'action');
+      if (!$('address-review') || !$('dialog').open || $('address').value.trim() !== raw) return;
+      $('address-review').innerHTML = '<h3>Standardized address</h3><p>' + html(review.clean) + '</p><p class="fineprint">' +
+        html(review.warning) + '</p><button type="button" class="secondary" id="pick-pin">' + icon('pin') + ' Choose delivery pin</button>';
+      $('pick-pin').onclick = () => {
+        manualAddress = raw;
+        $('dialog').close();
+        $('map').classList.add('picking');
+        mapNotice('Click the map to choose the delivery pin. Press Esc to cancel.');
+        $('map').scrollIntoView({block: 'center'});
+      };
+    } catch (error) {
+      if ($('address-review')) $('address-review').textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  $('address').oninput = () => { $('address-review').textContent = ''; };
+}
+
+map.on('click', async event => {
+  if (manualAddress === null || busy) return;
+  const raw = manualAddress;
+  const {lat, lng} = event.latlng;
+  const wave = scenario.demand;
+  stopPicking();
+  showDialog('Checking delivery pin', '<p id="pin-preview">Finding the nearest accessible street…</p>');
+  const preview = $('pin-preview');
+  try {
+    const result = await post({
+      phase: 2, warehouses: scenario.placement.warehouses, orders: wave.orders,
+      minutes: wave.minutes, traffic: wave.traffic, manual: [lat, lng, raw]
+    });
+    if (!preview.isConnected || !$('dialog').open || scenario.demand !== wave) return;
+    const stop = result.orders[0];
+    const metres = Math.round(event.latlng.distanceTo(point(stop)));
+    showDialog('Confirm delivery pin', '<p>' + html(stop.clean) + '</p><p class="fineprint">Road entrance at ' +
+      stop.lat.toFixed(5) + ', ' + stop.lon.toFixed(5) + ' · ' + metres + ' m from your pin</p>' +
+      '<div class="inline-actions"><button type="button" class="primary" id="confirm-pin">Add delivery stop</button>' +
+      '<button class="secondary" type="button" id="repick">Choose another pin</button></div>');
+    $('confirm-pin').onclick = () => {
+      $('dialog').close();
+      openPhase(2);
+      runPhase(2, {}, {add: true, manual: [lat, lng, raw]});
+    };
+  } catch (error) {
+    if (!preview.isConnected || !$('dialog').open) return;
+    showDialog('Check delivery pin', '<p>' + html(error.message) + '</p>' +
+      '<button class="secondary" type="button" id="repick">Choose another pin</button>');
+  }
+  $('repick').onclick = () => {
+    $('dialog').close();
+    manualAddress = raw;
+    $('map').classList.add('picking');
+    mapNotice('Click the map to choose a delivery pin. Press Esc to cancel.');
+  };
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && manualAddress !== null) stopPicking();
+});
+
+function downloadScenario() {
+  const value = {format: 'dispatch-lab-planner', version: 1, scenario};
+  const href = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = 'dispatch-lab-' + scenario.placement.seed + '-' + scenario.demand.seed + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
+function validateReplay(payload) {
+  let value = payload?.scenario;
+  if (!value && Array.isArray(payload?.warehouses) && Array.isArray(payload?.orders)) {
+    value = {
+      ...emptyScenario(),
+      placement: {warehouses: payload.warehouses, mode: payload.mode ?? 'planned', seed: payload.seed, activity: payload.activity},
+      demand: {orders: payload.orders, seed: payload.seed, minutes: payload.minutes, traffic: payload.traffic}
+    };
+  } else if (payload?.format !== 'dispatch-lab-planner' || payload.version !== 1) {
+    throw Error('Choose a scenario JSON exported by this planner.');
+  }
+  const validSite = item => item && typeof item.id === 'string' && item.id.length < 25 &&
+    Number.isFinite(item.lat) && Number.isFinite(item.lon) && extent.contains(point(item));
+  if (!Array.isArray(value?.placement?.warehouses) || value.placement.warehouses.length > 24 ||
+      !value.placement.warehouses.every(validSite)) throw Error('The scenario contains invalid warehouses.');
+  if (value.demand && (!Array.isArray(value.demand.orders) || value.demand.orders.length > 200 || !value.demand.orders.every(validSite))) {
+    throw Error('The scenario contains invalid orders.');
+  }
+  if (value.assignment && (!value.demand || !Array.isArray(value.assignment.assignments) || !Array.isArray(value.assignment.active) ||
+      value.assignment.assignments.some(row => !row || typeof row.orderId !== 'string' || typeof row.warehouseId !== 'string'))) {
+    throw Error('The scenario contains an invalid warehouse assignment.');
+  }
+  if (value.routing && (!value.assignment || !Array.isArray(value.routing.routes) || value.routing.routes.length > 200 ||
+      value.routing.routes.some(route => !Array.isArray(route?.orderIds) || !Array.isArray(route.etas) ||
+        !Array.isArray(route.points) || route.points.some(pt => !Array.isArray(pt) || pt.length !== 2 || !pt.every(Number.isFinite))) ||
+      value.routing.routes.length && (!value.routing.baseline || !value.routing.optimized || !value.routing.assumptions))) {
+    throw Error('The scenario contains invalid driver routes.');
+  }
+  if (value.evaluated && (!value.demand || !value.routing?.routes.length)) throw Error('The scenario contains an incomplete evaluation.');
+  return value;
+}
+function replay(value) {
+  if (busy) throw Error('Wait for the current planner phase to finish.');
+  clearFeedback();
+  stopPicking();
+  selectedRoute = null;
+  scenario = value;
+  const apply = (id, val) => { if (val !== undefined && $(id)) $(id).value = val; };
+  apply('mode', value.placement.mode === 'imported' ? 'planned' : value.placement.mode);
+  $('mode').onchange();
+  apply('warehouse-count', value.placement.warehouses.length);
+  apply('warehouse-seed', value.placement.seed);
+  apply('activity', value.placement.activity);
+  apply('order-count', value.demand?.orders.length);
+  apply('order-seed', value.demand?.seed);
+  apply('minutes', value.demand?.minutes);
+  apply('traffic', value.demand?.traffic);
+  apply('solve-minutes', value.demand?.minutes);
+  apply('solve-traffic', value.demand?.traffic);
+  apply('fuel', value.routing?.assumptions?.fuelPrice);
+  apply('mileage', value.routing?.assumptions?.mileage);
+  apply('wages', value.routing?.assumptions?.driverRate);
+  apply('site-cost', value.routing?.assumptions?.warehouseCost);
+  opened = validRoutes() ? 5 : validAssignment() ? 4 : value.demand ? 3 : 2;
+  render();
+  $('dialog').close();
+  announce('Saved scenario loaded.');
+}
+
+async function loadReplay(getPayload) {
+  try {
+    replay(validateReplay(await getPayload()));
+  } catch (error) {
+    if ($('replay-message')) $('replay-message').textContent = error.message;
+  }
+}
+
+const historyKey = 'dispatch-lab-metro-v2';
+function revisions() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(historyKey));
+    return Array.isArray(rows) ? rows.slice(0, 8) : [];
+  } catch { return []; }
+}
+
+function saveRevision() {
+  // Keep the editable inputs. Route geometry can exceed browser storage quotas.
+  const {placement, demand} = scenario;
+  const value = JSON.stringify({placement, demand});
+  const recent = revisions().filter(row => row.value !== value);
+  recent.unshift({value, time: new Date().toLocaleString()});
+  try { localStorage.setItem(historyKey, JSON.stringify(recent.slice(0, 8))); }
+  catch { /* The explicit download is still available in private browsing. */ }
+}
+
+function openNotes() {
+  showDialog('Model, data and scenarios', '<h3>Warehouse placement and road reach</h3><p>Warehouse capacities and loads are simulated. The Instamart sample includes mapped pins, reported pins and approximate localities. ' +
+    'Road eligibility is limited to 5 km outbound. The metro road snapshot includes directed streets and modeled traffic.</p>' +
+    '<h3>Warehouse and driver optimization</h3><p>Phase 3 uses OR-Tools CP-SAT to minimize active warehouses for the generated orders. Phase 4 keeps those assignments fixed, ' +
+    'then minimizes the number of drivers within capacity and delivery deadlines. Each driver carries at most 8 load units and completes one trip back to the warehouse.</p>' +
+    '<h3>Cost and interpretation</h3><p>Default rates are ₹100/L fuel at 40 km/L, ₹90 per driver-hour, and ₹100 per active warehouse per wave. Operating time includes dispatch, handover and return. ' +
+    'Review the solver status and lower bound to distinguish a proved minimum from a best feasible result.</p>' +
+    '<p><a href="MAP-DATA.txt">Road data and coverage</a> · <a href="evaluation.json">Benchmark results</a> · <a href="https://www.openstreetmap.org/copyright">OpenStreetMap licence</a></p>' +
+    '<h3>Replay a saved scenario</h3><div class="inline-actions"><button class="secondary" type="button" data-sample="optimal">Load feasible example</button>' +
+    '<button class="secondary" type="button" data-sample="infeasible">Load infeasible example</button></div>' +
+    '<label for="replay-file">Upload exported scenario</label><input type="file" id="replay-file" accept=".json,application/json"><h3>Import warehouse candidates</h3>' +
+    '<p>Upload a JSON array with name, lat, lon, role, date and HTTPS url. Up to ten unique sites within 300 m of a road are accepted.</p>' +
+    '<input type="file" id="site-file" accept=".json,application/json" aria-label="Import warehouse candidates">' +
+    '<h3>Recent inputs on this device</h3><div id="recent-inputs" class="inline-actions"></div><p id="replay-message" role="status"></p>');
+  const recent = revisions();
+  if (!recent.length) $('recent-inputs').textContent = 'No saved inputs yet.';
+  for (const row of recent) {
+    const button = document.createElement('button');
+    button.className = 'secondary';
+    button.textContent = row.time;
+    button.onclick = () => loadReplay(() => ({format: 'dispatch-lab-planner', version: 1,
+      scenario: {...emptyScenario(), ...JSON.parse(row.value)}}));
+    $('recent-inputs').append(button);
+  }
+  $('site-file').onchange = async event => {
+    const input = event.target;
+    const file = input.files[0];
+    if (!file || busy) return;
+    input.disabled = true;
+    try {
+      const rows = JSON.parse(await file.text());
+      const result = await post({op: 'import', rows}, 'action');
+      if (!input.isConnected || !$('dialog').open || busy) return;
+      replay({...emptyScenario(), placement: {mode: 'imported', seed: 375, warehouses: result.hubs}});
+      feedback(1, result.hubs.length + ' imported · ' + result.rejected + ' rejected');
+      saveRevision();
+      $('fit-scenario').click();
+    } catch (error) {
+      if (input.isConnected) $('replay-message').textContent = error.message;
+    } finally { input.disabled = false; }
+  };
+  $('replay-file').onchange = event => loadReplay(async () => {
+    const file = event.target.files[0];
+    if (!file) throw Error('Choose a scenario file.');
+    if (file.size > 20 * 1024 * 1024) throw Error('Choose a JSON file smaller than 20 MB.');
+    return JSON.parse(await file.text());
+  });
+  document.querySelectorAll('[data-sample]').forEach(button => button.onclick = () => loadReplay(async () => {
+    const response = await fetch(button.dataset.sample + '.json');
+    if (!response.ok) throw Error('The bundled example could not be loaded.');
+    return response.json();
+  }));
+}
+$('notes').onclick = $('footer-notes').onclick = openNotes;
+render();
+async function checkBackend() {
+  let connected = false;
+  try {
+    const response = await fetch('/api/native');
+    connected = response.ok && (await response.text()) === 'parcel-atlas-native';
+  } catch {
+    // The offline map and saved scenarios remain available on static hosts.
+  }
+  if (!connected) {
+    $('backend-notice').textContent = 'For optimization, start the local server with python parcel-atlas/start.py.';
+    $('backend-notice').hidden = false;
+  }
+}
+checkBackend();

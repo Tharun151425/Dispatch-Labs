@@ -1,0 +1,79 @@
+[
+  {
+    "name": "Bellandur area",
+    "lat": 12.92346862,
+    "lon": 77.69500246,
+    "source": "OpenStreetMap warehouse building",
+    "sourceUrl": "https://www.openstreetmap.org/way/1347316902"
+  },
+  {
+    "name": "Hebbal",
+    "lat": 13.0264154,
+    "lon": 77.5886491,
+    "source": "OpenStreetMap mapped pin",
+    "sourceUrl": "https://www.openstreetmap.org/node/13503143527"
+  },
+  {
+    "name": "Shantinagar",
+    "lat": 12.9522167,
+    "lon": 77.5943258,
+    "source": "OpenStreetMap mapped pin",
+    "sourceUrl": "https://www.openstreetmap.org/node/13695676685"
+  },
+  {
+    "name": "Brookefield / Hoodi",
+    "lat": 12.9772224,
+    "lon": 77.7257237,
+    "source": "OpenStreetMap mapped pin",
+    "sourceUrl": "https://www.openstreetmap.org/node/14045904005"
+  },
+  {
+    "name": "Indiranagar",
+    "lat": 12.9786255,
+    "lon": 77.6426156,
+    "source": "OpenStreetMap mapped pin",
+    "sourceUrl": "https://www.openstreetmap.org/node/14307947143"
+  },
+  {
+    "name": "Kengeri",
+    "lat": 12.913417,
+    "lon": 77.485417,
+    "source": "Publicly reported pin",
+    "sourceUrl": "https://darkstoretracker.com/stores/swiggy-instamart-bengaluru-kengeri-sri-vinayaka-stores/"
+  },
+  {
+    "name": "Sarjapura Village",
+    "lat": 12.861425,
+    "lon": 77.780746,
+    "source": "Publicly reported pin",
+    "sourceUrl": "https://darkstoretracker.com/stores/swiggy-instamart-bengaluru-wing-562125/"
+  },
+  {
+    "name": "Devasandra / KR Puram",
+    "lat": 12.997589,
+    "lon": 77.701493,
+    "source": "Publicly reported pin",
+    "sourceUrl": "https://darkstoretracker.com/stores/swiggy-instamart-bengaluru-krishnarajapuram-560036/"
+  },
+  {
+    "name": "Yelahanka",
+    "lat": 13.1,
+    "lon": 77.596,
+    "source": "Approximate locality centre from a directory listing",
+    "sourceUrl": "https://darkstoretracker.com/stores/swiggy-instamart-bengaluru-yelahanka-president-leon/"
+  },
+  {
+    "name": "Thirupalya / Electronic City",
+    "lat": 12.83,
+    "lon": 77.685,
+    "source": "Approximate locality centre from a directory listing",
+    "sourceUrl": "https://darkstoretracker.com/stores/swiggy-instamart-bengaluru-thirupalya-gm-infinite-e-city-phase-1-b/"
+  },
+  {
+    "name": "Peenya",
+    "lat": 13.027,
+    "lon": 77.52,
+    "source": "Approximate locality centre from a directory listing",
+    "sourceUrl": "https://darkstoretracker.com/stores/swiggy-instamart-bengaluru-peenya-charvi-bridal-jewelery/"
+  }
+]

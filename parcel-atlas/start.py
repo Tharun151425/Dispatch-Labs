@@ -1,36 +1,102 @@
-"""Start the classroom site and native Python planner. No packages or internet required."""
-import json
-import sys
-import webbrowser
-from functools import partial
+"""Serve the static planner and its native CP-SAT API on localhost."""
+import argparse
+from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
+import sys
 from threading import Timer
+import webbrowser
 
-DIST=Path(__file__).resolve().parent/"dist"
-sys.path.insert(0,str(DIST))
-from engine import Network, action
-network=Network(json.loads((DIST/"graph.json").read_text(encoding="utf-8-sig")))
+from types import SimpleNamespace
+
+from dist.engine import action, normalize
+from planner import RoadNetwork, run_phase
+
+
+DIST = Path(__file__).resolve().parent / "dist"
+
+
+@lru_cache(maxsize=1)
+def legacy_network():
+    sys.path.insert(0, str(DIST))
+    from engine import Network, action
+    return Network(json.loads((DIST / "graph.json").read_text(encoding="utf-8-sig"))), action
+
+
 class Handler(SimpleHTTPRequestHandler):
+    network = None
+
+    def send_json(self, body, status=200):
+        raw = json.dumps(body, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
     def do_POST(self):
-        if self.path!="/api/action":return self.send_error(404)
+        if self.path not in ("/api/action", "/api/planner"):
+            return self.send_error(404)
         try:
-            size=int(self.headers.get("Content-Length",0))
-            if size>200000:raise ValueError("Scenario exceeds size limit")
-            p=json.loads(self.rfile.read(size))
-            if not 0<=int(p.get("count",0))<=200:raise ValueError("Count must be between 0 and 200")
-            result={"result":action(network,p)};status=200
-        except Exception as exc:result={"error":str(exc)};status=422
-        raw=json.dumps(result).encode()
-        self.send_response(status);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+            size = int(self.headers.get("Content-Length", 0))
+            if not 1 <= size <= 200000:
+                raise ValueError("Scenario must have a body within the size limit.")
+            payload = json.loads(self.rfile.read(size))
+            if self.path == "/api/planner":
+                result = run_phase(self.network, payload)
+            elif payload.get("op") == "import":
+                # Reuse the original provenance checks with the fast metro spatial index.
+                adapter = SimpleNamespace(data={"bbox": self.network.bbox},
+                                          nearest=self.network.snap, nodes=self.network.nodes)
+                result = action(adapter, {"op": "import", "rows": payload.get("rows")})
+                for hub in result["hubs"]:
+                    hub.update(self.network.location(hub["node"]), sourceUrl=hub["provenance"]["url"])
+            elif payload.get("op") == "normalize":
+                raw = payload.get("raw")
+                if not isinstance(raw, str) or not raw.strip() or len(raw) > 500:
+                    raise ValueError("Enter an address up to 500 characters.")
+                result = normalize(raw)
+            else:
+                if not 0 <= int(payload.get("count", 0)) <= 200:
+                    raise ValueError("Count must be between 0 and 200.")
+                network, legacy_action = legacy_network()
+                result = legacy_action(network, payload)
+        except (ValueError, AttributeError, TypeError, OverflowError) as exc:
+            self.send_json({"error": str(exc)}, 422)
+        except Exception as exc:
+            self.log_error("Planner failure: %r", exc)
+            self.send_json({"error": "The planner failed. See the server console for details."}, 500)
+        else:
+            self.send_json({"result": result})
+
     def do_GET(self):
-        if self.path=="/api/native":
-            self.send_response(200);self.send_header("Content-Type","text/plain");self.end_headers();self.wfile.write(b"parcel-atlas-native");return
-        super().do_GET()
-if __name__=="__main__":
-    port=int(sys.argv[1]) if len(sys.argv)>1 else 8750
-    server=ThreadingHTTPServer(("127.0.0.1",port),partial(Handler,directory=str(DIST)))
-    url=f"http://127.0.0.1:{port}/"
-    print(url,flush=True)
-    if "--no-browser" not in sys.argv:Timer(.5,lambda:webbrowser.open(url)).start()
-    server.serve_forever()
+        if self.path == "/api/native":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"parcel-atlas-native")
+        else:
+            super().do_GET()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", nargs="?", type=int, default=8750)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args()
+    Handler.network = RoadNetwork(json.loads((DIST / "graph.json").read_text(encoding="utf-8-sig")))
+    handler = partial(Handler, directory=str(DIST))
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        print(url, flush=True)
+        if not args.no_browser:
+            Timer(.5, lambda: webbrowser.open(url)).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

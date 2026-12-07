@@ -2,6 +2,14 @@
 
 A planning lab for CV375TGH, Freight Transportation Systems and Logistics. A teacher places candidate warehouses on a Bengaluru road map, generates a parcel wave, and changes the delivery promise. The result answers three questions: which hubs should open, which orders should each serve, and how many drivers can complete those deliveries on time?
 
+## Running the planner
+
+See the [local launch and evaluation guide](../parcel-atlas/README.md).
+The design briefs below describe the original classroom requirements.
+The current workflow freezes the warehouse assignment before routing.
+Driver optimality applies to that assignment. Both solves run in native
+Python with OR-Tools, and the browser draws the local metropolitan map.
+
 ## Reading order
 
 | Document | Decision it supports |
