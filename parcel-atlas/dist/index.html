@@ -64,14 +64,23 @@
                     <option value="planned">Planned locality coverage</option>
                     <option value="random">Seeded, spaced random sites</option>
                     <option value="instamart">Swiggy Instamart location sample</option>
+                    <option value="manual">Pick locations on the map</option>
                   </select>
                   <p class="input-help" id="placement-help">Distribute candidate warehouses across Bengaluru’s major delivery corridors.</p>
                   <div class="form-columns">
-                    <div><label for="warehouse-count">Warehouses</label><input id="warehouse-count" name="warehouseCount" type="number" min="1" max="24" value="16" required></div>
+                    <div id="warehouse-count-field"><label for="warehouse-count">Warehouses</label><input id="warehouse-count" name="warehouseCount" type="number" min="1" max="24" value="16" required></div>
                     <div><label for="warehouse-seed">Placement seed</label><div class="seed-field"><input id="warehouse-seed" name="seed" type="number" min="0" max="2147483647" value="375" required><button type="button" class="seed-button" data-seed="warehouse-seed" title="Randomize placement seed" aria-label="Randomize placement seed" data-icon="shuffle"></button></div></div>
                   </div>
+                  <div class="warehouse-picker form-row" id="warehouse-picker" hidden>
+                    <p class="input-help" id="warehouse-pick-status" role="status"></p>
+                    <div class="inline-actions">
+                      <button class="secondary" id="pick-warehouses" type="button" aria-pressed="false">Pick warehouse pins</button>
+                      <button class="secondary" id="undo-warehouse-pin" type="button">Undo last</button>
+                      <button class="secondary" id="clear-warehouse-pins" type="button">Clear pins</button>
+                    </div>
+                  </div>
                   <div class="form-row"><label for="activity">Starting warehouse activity</label><select id="activity" name="activity"><option value="low">Low background load</option><option value="high">High background load</option></select></div>
-                  <button class="primary" type="submit">Generate warehouses <span data-icon="arrow"></span></button>
+                  <button class="primary" id="place-warehouses" type="submit"><span id="place-warehouses-label">Generate warehouses</span> <span data-icon="arrow"></span></button>
                 </fieldset>
               </form>
               <div class="phase-feedback" data-feedback="1"></div>
@@ -88,7 +97,7 @@
                   <div class="form-columns">
                     <div><label for="order-count">Orders</label><input id="order-count" name="count" type="number" min="1" max="200" value="48" required></div>
                     <div><label for="order-seed">Demand seed</label><div class="seed-field"><input id="order-seed" name="seed" type="number" min="0" max="2147483647" value="842" required><button type="button" class="seed-button" data-seed="order-seed" title="Randomize demand seed" aria-label="Randomize demand seed" data-icon="shuffle"></button></div></div>
-                    <div><label for="minutes">Sampling deadline (min)</label><input id="minutes" name="minutes" type="number" min="5" max="90" value="25" required></div>
+                    <div><label for="minutes">Sampling deadline (min)</label><input id="minutes" name="minutes" type="number" min="5" max="120" value="25" required></div>
                     <div><label for="traffic">Sampling traffic</label><select id="traffic" name="traffic"><option value="normal">Normal</option><option value="peak">Peak (1.45×)</option></select></div>
                   </div>
                   <button class="primary" type="submit">Generate orders <span data-icon="arrow"></span></button>
@@ -107,9 +116,11 @@
                   <p class="input-help">CP-SAT assigns orders to the fewest eligible warehouses within capacity, road reach, and the delivery deadline.</p>
                   <div class="phase-context" id="assignment-context"></div>
                   <div class="form-columns">
-                    <div><label for="solve-minutes">Deadline (min)</label><input id="solve-minutes" name="minutes" type="number" min="5" max="90" value="25" required></div>
+                    <div><label for="solve-minutes">Deadline (min)</label><input id="solve-minutes" name="minutes" type="number" min="5" max="120" value="25" required></div>
                     <div><label for="solve-traffic">Modeled traffic</label><select id="solve-traffic" name="traffic"><option value="normal">Normal</option><option value="peak">Peak (1.45×)</option></select></div>
+                    <div><label for="solve-reach">Maximum road reach (km)</label><input id="solve-reach" name="reachKm" type="number" min="1" max="30" step="0.5" value="5" aria-describedby="reach-help" required></div>
                   </div>
+                  <p class="input-help" id="reach-help">A longer deadline can help when time is the constraint. Road reach and spare warehouse capacity can still keep the active count the same.</p>
                   <button class="primary" type="submit">Solve warehouse assignment <span data-icon="arrow"></span></button>
                 </fieldset>
               </form>
@@ -143,8 +154,8 @@
             <div class="phase-body" id="phase-5" hidden>
               <form data-run="5">
                 <fieldset>
-                  <p class="input-help">Review route coverage, cost assumptions and the solver’s reported bounds for this wave.</p>
-                  <button class="primary" type="submit">Generate evaluation <span data-icon="arrow"></span></button>
+                  <p class="input-help">Download a PDF with delivery coverage, routes, handover times and the cost comparison for this wave.</p>
+                  <button class="primary" type="submit">Generate evaluation PDF <span data-icon="arrow"></span></button>
                 </fieldset>
               </form>
               <div class="phase-feedback" data-feedback="5"></div>
@@ -157,6 +168,7 @@
 
     <section class="metrics" aria-label="Scenario metrics">
       <article class="metric"><span class="section-icon" data-icon="hub"></span><div><span>Warehouse candidates</span><strong id="metric-candidates">—</strong></div></article>
+      <article class="metric"><span class="section-icon" data-icon="hub"></span><div><span>Active warehouses</span><strong id="metric-active">—</strong></div></article>
       <article class="metric"><span class="section-icon" data-icon="box"></span><div><span>Delivery orders</span><strong id="metric-orders">—</strong></div></article>
       <article class="metric"><span class="section-icon" data-icon="truck"></span><div><span>Drivers dispatched</span><strong id="metric-drivers">—</strong></div></article>
       <article class="metric"><span class="section-icon" data-icon="compare"></span><div><span>Estimated savings</span><strong id="metric-savings">—</strong></div></article>

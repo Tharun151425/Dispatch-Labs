@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from dist.engine import action, normalize
 from planner import RoadNetwork, run_phase
+from report import scenario_pdf
 
 
 DIST = Path(__file__).resolve().parent / "dist"
@@ -36,14 +37,17 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_POST(self):
-        if self.path not in ("/api/action", "/api/planner"):
+        if self.path not in ("/api/action", "/api/planner", "/api/report"):
             return self.send_error(404)
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 1 <= size <= 200000:
+            size_limit = 8 * 1024 * 1024 if self.path == "/api/report" else 200000
+            if not 1 <= size <= size_limit:
                 raise ValueError("Scenario must have a body within the size limit.")
             payload = json.loads(self.rfile.read(size))
-            if self.path == "/api/planner":
+            if self.path == "/api/report":
+                result = scenario_pdf(payload)
+            elif self.path == "/api/planner":
                 result = run_phase(self.network, payload)
             elif payload.get("op") == "import":
                 # Reuse the original provenance checks with the fast metro spatial index.
@@ -68,7 +72,16 @@ class Handler(SimpleHTTPRequestHandler):
             self.log_error("Planner failure: %r", exc)
             self.send_json({"error": "The planner failed. See the server console for details."}, 500)
         else:
-            self.send_json({"result": result})
+            if self.path == "/api/report":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", 'attachment; filename="dispatch-lab-report.pdf"')
+                self.send_header("Content-Length", str(len(result)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(result)
+            else:
+                self.send_json({"result": result})
 
     def do_GET(self):
         if self.path == "/api/native":

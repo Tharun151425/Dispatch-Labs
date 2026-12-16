@@ -80,8 +80,8 @@ class RoadNetwork:
         return int(node)
 
     @lru_cache(maxsize=24)
-    def catchment(self, node):
-        return dijkstra(self.metres, indices=node, limit=RADIUS_METRES)
+    def catchment(self, node, reach=RADIUS_METRES):
+        return dijkstra(self.metres, indices=node, limit=reach)
 
     def outbound(self, node, limit):
         return dijkstra(self.seconds, indices=node, limit=limit)
@@ -124,7 +124,7 @@ def number(value, name, lower, upper, integer=False):
 
 
 def scenario_conditions(payload):
-    minutes = number(payload.get("minutes", 25), "Delivery deadline", 5, 90)
+    minutes = number(payload.get("minutes", 25), "Delivery deadline", 5, 120)
     factor = TRAFFIC.get(payload.get("traffic", "normal"))
     if factor is None:
         raise ValueError("Traffic must be normal or peak.")
@@ -150,12 +150,31 @@ def instamart_sites():
     ]
 
 
+def snap_pin(network, lat, lon, *, within_study_area=False):
+    lat = number(lat, "Latitude", -90, 90)
+    lon = number(lon, "Longitude", -180, 180)
+    if within_study_area and network.bbox:
+        south, west, north, east = network.bbox
+        if not (south <= lat <= north and west <= lon <= east):
+            raise ValueError("Choose a warehouse pin within the Bengaluru study area.")
+    node = network.snap(lat, lon)
+    if np.linalg.norm(network.xy[node] - np.array([lat * 111195, lon * 108360])) > 300:
+        raise ValueError("The pin must be within 300 metres of the road network.")
+    return node
+
+
 def generate_warehouses(network, payload):
     seed = number(payload.get("seed", 2026), "Seed", 0, 2**32 - 1, integer=True)
     mode = payload.get("mode", "planned")
     sample = instamart_sites() if mode == "instamart" else []
     maximum = len(sample) if mode == "instamart" else 24
-    count = number(payload.get("warehouseCount", min(16, maximum)), "Warehouse count", 1, maximum, True)
+    if mode == "manual":
+        pins = payload.get("pins")
+        if not isinstance(pins, list) or not 1 <= len(pins) <= maximum:
+            raise ValueError("Pick between 1 and 24 warehouse pins.")
+        count = len(pins)
+    else:
+        count = number(payload.get("warehouseCount", min(16, maximum)), "Warehouse count", 1, maximum, True)
     activity = payload.get("activity", "low")
     if activity not in ("low", "high"):
         raise ValueError("Warehouse activity must be low or high.")
@@ -173,15 +192,30 @@ def generate_warehouses(network, payload):
         candidates += planned
     elif mode == "instamart":
         candidates = sample
+    elif mode == "manual":
+        candidates = []
+        for i, pin in enumerate(pins, 1):
+            if not isinstance(pin, list) or len(pin) != 2:
+                raise ValueError(f"Warehouse pin {i} must contain latitude and longitude.")
+            candidates.append((f"Map warehouse {i}", *pin, "Map-picked candidate"))
     else:
         raise ValueError("Unknown warehouse placement mode.")
 
-    warehouses = []
+    warehouses, used_nodes = [], set()
     for name, lat, lon, source, *source_links in candidates:
-        node = network.snap(lat, lon)
-        if any(np.linalg.norm(network.xy[node] - network.xy[h["node"]]) < MIN_WAREHOUSE_SPACING
-               for h in warehouses):
-            continue
+        if mode == "manual":
+            try:
+                node = snap_pin(network, lat, lon, within_study_area=True)
+            except ValueError as exc:
+                raise ValueError(f"{name}: {exc}") from None
+            if node in used_nodes:
+                raise ValueError(f"{name} snaps to the same road node as an earlier pin.")
+            used_nodes.add(node)
+        else:
+            node = network.snap(lat, lon)
+            if any(np.linalg.norm(network.xy[node] - network.xy[h["node"]]) < MIN_WAREHOUSE_SPACING
+                   for h in warehouses):
+                continue
         capacity = rng.randint(38, 48)
         booked = rng.randint(4, 10) if activity == "low" else rng.randint(16, 24)
         warehouses.append({
@@ -197,7 +231,7 @@ def generate_warehouses(network, payload):
         raise ValueError("Too few separated sites on this map. Reduce the warehouse count.")
     return {
         "warehouses": warehouses, "seed": seed, "mode": mode, "activity": activity,
-        "spacingKm": MIN_WAREHOUSE_SPACING / 1000,
+        "spacingKm": None if mode == "manual" else MIN_WAREHOUSE_SPACING / 1000,
     }
 
 
@@ -232,7 +266,7 @@ def read_points(network, payload, key, limit):
     return output
 
 
-def generate_orders(network, warehouses, payload, deadline, traffic, start, existing):
+def generate_orders(network, warehouses, payload, deadline, traffic, start, existing, reach):
     seed = number(payload.get("seed", 2027), "Seed", 0, 2**32 - 1, integer=True)
     count = number(payload.get("count", 48), "Order count", 0, 200 - start, integer=True)
     if count and not warehouses:
@@ -244,7 +278,7 @@ def generate_orders(network, warehouses, payload, deadline, traffic, start, exis
         remaining = (deadline - dispatch(warehouse) - 120) / traffic
         if remaining < 0 or not spare(warehouse):
             continue
-        lengths = network.catchment(node)
+        lengths = network.catchment(node, reach)
         times = network.outbound(node, remaining)
         picks = np.flatnonzero(
             np.isfinite(lengths) & np.isfinite(times)
@@ -280,7 +314,7 @@ def generate_orders(network, warehouses, payload, deadline, traffic, start, exis
     return {"orders": orders, "seed": seed, "demandSource": "Synthetic road-node addresses"}
 
 
-def singleton_options(network, warehouses, orders, deadline, traffic):
+def singleton_options(network, warehouses, orders, deadline, traffic, reach=RADIUS_METRES):
     destinations = [order["node"] for order in orders]
     options = {}
     if not orders:
@@ -290,7 +324,7 @@ def singleton_options(network, warehouses, orders, deadline, traffic):
         start = dispatch(warehouse)
         if start > deadline:
             continue
-        lengths = network.catchment(origin)[destinations]
+        lengths = network.catchment(origin, reach)[destinations]
         times = network.outbound(origin, (deadline - start) / traffic)[destinations]
         returns = network.inbound(origin)[destinations]
         for i, order in enumerate(orders):
@@ -310,13 +344,14 @@ def make_solver(seconds):
     return solver
 
 
-def choose_warehouses(network, warehouses, orders, deadline, traffic):
-    options = singleton_options(network, warehouses, orders, deadline, traffic)
+def choose_warehouses(network, warehouses, orders, deadline, traffic, reach):
+    options = singleton_options(network, warehouses, orders, deadline, traffic, reach)
     missing = [
         order["id"] for i, order in enumerate(orders)
         if not any((hub, i) in options for hub in range(len(warehouses)))
     ]
-    result = {"active": [], "assignments": [], "uncovered": missing, "bound": None}
+    result = {"active": [], "assignments": [], "uncovered": missing, "bound": None,
+              "eligiblePairs": len(options)}
     if missing:
         return {
             **result, "status": "INFEASIBLE",
@@ -587,12 +622,12 @@ def nearest_assignment(singleton, warehouses, orders):
     return groups, unserved
 
 
-def optimize_routes(network, warehouses, orders, deadline, traffic, payload):
+def optimize_routes(network, warehouses, orders, deadline, traffic, payload, reach):
     assumptions = {
         key: number(payload.get(key, default), key, .1 if key == "mileage" else 0, 10000)
         for key, default in COST_DEFAULTS.items()
     }
-    singleton = singleton_options(network, warehouses, orders, deadline, traffic)
+    singleton = singleton_options(network, warehouses, orders, deadline, traffic, reach)
     assignment = verify_assignment(payload.get("assignment"), warehouses, orders, singleton)
     nearest, missed = nearest_assignment(singleton, warehouses, orders)
     metrics = RouteMetrics(network, traffic)
@@ -638,23 +673,19 @@ def optimize_routes(network, warehouses, orders, deadline, traffic, payload):
     }
 
 
-def manual_order(network, warehouses, raw, start, deadline, traffic):
+def manual_order(network, warehouses, raw, start, deadline, traffic, reach):
     if not isinstance(raw, list) or len(raw) != 3:
         raise ValueError("Supply a map pin and address.")
     lat, lon, address = raw
-    lat = number(lat, "Latitude", -90, 90)
-    lon = number(lon, "Longitude", -180, 180)
     if not isinstance(address, str) or not address.strip() or len(address) > 500:
         raise ValueError("Enter an address up to 500 characters.")
-    node = network.snap(lat, lon)
-    if np.linalg.norm(network.xy[node] - np.array([lat * 111195, lon * 108360])) > 300:
-        raise ValueError("The pin must be within 300 metres of the road network.")
+    node = snap_pin(network, lat, lon)
     order = {
         "id": f"P{start + 1:03}", **network.location(node), "units": 1,
         "service": 60, "raw": address, "clean": normalize(address)["clean"],
         "address": " ".join(address.split()), "source": "Confirmed map pin",
     }
-    if not singleton_options(network, warehouses, [order], deadline, traffic):
+    if not singleton_options(network, warehouses, [order], deadline, traffic, reach):
         raise ValueError("No warehouse can reach this address within the road limit and deadline.")
     return order
 
@@ -669,25 +700,28 @@ def run_phase(network, payload):
     else:
         warehouses = read_points(network, payload, "warehouses", 24)
         deadline, traffic = scenario_conditions(payload)
+        reach = math.floor(number(payload.get("reachKm", 5), "Maximum road reach", 1, 30) * 1000)
         if phase == 2:
-            result = generate_demand(network, warehouses, payload, deadline, traffic)
+            result = generate_demand(network, warehouses, payload, deadline, traffic, reach)
         else:
             orders = read_points(network, payload, "orders", 200)
             # A looser deadline can leave an old solution feasible but no longer minimal.
             inputs = [network.snapshot, warehouses, orders, deadline, traffic]
+            if reach != RADIUS_METRES:  # Keep saved assignments at the original 5 km setting valid.
+                inputs.append(reach)
             revision = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
             if phase == 3:
-                result = choose_warehouses(network, warehouses, orders, deadline, traffic)
+                result = choose_warehouses(network, warehouses, orders, deadline, traffic, reach)
                 result["revision"] = revision
             else:
                 assignment = payload.get("assignment")
                 if not isinstance(assignment, dict) or assignment.get("revision") != revision:
                     raise ValueError("The assignment is stale. Solve warehouse placement again.")
-                result = optimize_routes(network, warehouses, orders, deadline, traffic, payload)
+                result = optimize_routes(network, warehouses, orders, deadline, traffic, payload, reach)
     return {**result, "elapsedSeconds": time.monotonic() - started}
 
 
-def generate_demand(network, warehouses, payload, deadline, traffic):
+def generate_demand(network, warehouses, payload, deadline, traffic, reach):
     existing = read_points(network, payload, "orders", 200) if "orders" in payload else []
     start = number(payload.get("start", len(existing)), "Existing order count", 0, 200, True)
     if existing and len(existing) != start:
@@ -695,8 +729,8 @@ def generate_demand(network, warehouses, payload, deadline, traffic):
     if payload.get("manual") is not None:
         if start >= 200:
             raise ValueError("The order limit is 200.")
-        order = manual_order(network, warehouses, payload["manual"], start, deadline, traffic)
+        order = manual_order(network, warehouses, payload["manual"], start, deadline, traffic, reach)
         if any(order["node"] == point["node"] for point in existing):
             raise ValueError("An order is already present at this road pin.")
         return {"orders": [order], "demandSource": "Confirmed map pin"}
-    return generate_orders(network, warehouses, payload, deadline, traffic, start, existing)
+    return generate_orders(network, warehouses, payload, deadline, traffic, start, existing, reach)

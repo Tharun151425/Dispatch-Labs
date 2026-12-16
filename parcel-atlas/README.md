@@ -15,19 +15,28 @@ tiles need a network connection.
 
 ## Demonstration
 
-1. Generate a planned network. Compare it with spaced random sites or the
-   Instamart sample. Treat reported and approximate locations as examples.
+1. Generate a planned network. Compare it with spaced random sites, the
+   Instamart sample, or **Pick on map** to place 1–24 candidates yourself.
+   Map pins snap to nearby roads and must resolve to distinct road nodes.
+   Treat reported and approximate locations as examples.
 2. Generate a seeded order wave. Keep that wave fixed to compare deadlines.
 3. Assign orders. The primary objective is the number of warehouses needed
    for full coverage. A service zone illustrates a group of assigned stops.
-   Check eligibility using the directed road network, not the drawn boundary.
+   Check eligibility using the directed road network. The deadline is
+   adjustable from 5 to 120 minutes. Road reach defaults to 5 km and can be
+   adjusted independently when solving warehouse assignment. On the default
+   seeded wave, 25 and 120 minutes at 5 km both need 13 of 16 candidates.
+   At 120 minutes and 15 km, the same stops need four active warehouses.
+   A longer deadline helps only when it makes additional assignments feasible.
 4. Plan one return trip per driver. The minimum is conditional on the
    assignment from step 3. A different assignment using the same number of
    warehouses could require fewer drivers. A feasible incumbent with a gap
    to its lower bound is a best-known solution. Compare it with sending a
    separate driver to each order from the same assigned warehouse.
-5. Evaluate and export. Costs are illustrative wave costs. Changing a fuel
-   price changes the comparison and does not change the routing objective.
+5. Generate the evaluation PDF for the completed plan. It includes the
+   coverage, comparison, road paths and stop handovers. Download the separate
+   scenario JSON to replay the result from Model notes. Costs are illustrative
+   wave costs. The routing objective stays fixed when fuel prices change.
 
 ## Rebuild and evaluate
 
@@ -52,7 +61,8 @@ Run `python -B -m unittest discover -s tests -v` for the small exact fixtures,
 citywide placements, saved feasible and infeasible waves, costs and evaluation
 matrix. With the server running, install the optional Playwright package
 and run `python -B tools/check_browser.py` with Chrome installed. This checks
-desktop and mobile widths, one request per solver step and JSON replay.
+desktop and mobile widths, one request per solver step, PDF download, manual
+warehouse placement and JSON replay.
 
 The bundled run table has 144 combinations across seeds 375, 804 and 1291,
 wave sizes 6, 30, 100 and 200, deadlines 10, 20 and 30 minutes, both traffic
