@@ -245,7 +245,7 @@ thead th { white-space: nowrap; font-weight: 750; background: #f5f8f2; color: #3
 .route-detail li { padding: 4px 0; }
 .route-detail li span + span { color: var(--muted); margin-left: 5px; white-space: nowrap; }
 .route-detail button { margin-top: 7px; }
-.evaluation-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 9px; }
+.evaluation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 6px; margin-bottom: 9px; }
 .evaluation-grid div { background: #f4f8f1; border: 1px solid #e5ece3; border-radius: 7px; padding: 7px 9px; }
 .evaluation-grid span, .evaluation-grid strong { display: block; font-size: 11px; }
 .evaluation-grid span { color: var(--muted); margin-bottom: 2px; }
@@ -279,7 +279,6 @@ dialog::backdrop { background: #132b23a0; }
   .phase-toggle { min-height: 51px; }
   .metrics { grid-template-columns: 1fr 1fr; gap: 7px; }
   .result-section { padding: 11px; }
-  .evaluation-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 460px) {
   .comparison { grid-template-columns: 1fr; }

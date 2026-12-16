@@ -526,11 +526,13 @@ function comparisonView() {
 
 function routeView() {
   const routing = scenario.routing;
+  const plannedStops = routing.routes.reduce((count, route) => count + route.orderIds.length, 0);
+  const latestHandover = Math.max(0, ...routing.routes.flatMap(route => route.etas));
   const details = routing.routes.map((route, i) => {
     const stops = route.orderIds.map((id, stop) => {
       const order = orderById(id);
       const destination = order?.clean || order?.address || order?.name;
-      return '<li><span><strong>' + html(id) + '</strong>' + (destination ? ' · ' + html(destination) : '') + '</span><span>' + number(route.etas[stop]) + ' min</span></li>';
+      return '<li><span><strong>' + html(id) + '</strong>' + (destination ? ' · ' + html(destination) : '') + '</span><span>Handover at ' + number(route.etas[stop]) + ' min</span></li>';
     }).join('');
     return '<details class="route-detail" ' + (selectedRoute === i ? 'open' : '') + '><summary><i style="--route:' + warehouseColor(route.warehouseId) +
       '"></i><strong>Driver ' + (i + 1) + '</strong><span>' + html(warehouseById(route.warehouseId)?.name ?? route.warehouseId) + ' · ' +
@@ -541,7 +543,11 @@ function routeView() {
   return '<div class="result-section"><div class="result-heading"><div><h3>Driver routes and cost comparison</h3><p>' +
     plural(routing.routes.length, 'route') + ' for the selected warehouse assignment</p></div>' +
     statusBadge(routing, 'drivers') + '</div>' + (routing.reason ? '<p class="message">' + html(routing.reason) + '</p>' : '') +
-    (validRoutes() ? comparisonView() + '<div class="manifest-heading"><h4>Route manifest</h4><button class="secondary" id="all-routes" type="button"' +
+    (validRoutes() ? '<div class="evaluation-grid" id="delivery-outcome">' +
+      '<div><span>Orders planned</span><strong>' + number(plannedStops) + ' / ' + number(scenario.demand.orders.length) + '</strong></div>' +
+      '<div><span>Latest handover</span><strong>' + number(latestHandover) + ' min</strong></div>' +
+      '<div><span>Delivery deadline</span><strong>' + number(scenario.demand.minutes) + ' min</strong></div></div>' +
+      comparisonView() + '<div class="manifest-heading"><h4>Route manifest</h4><button class="secondary" id="all-routes" type="button"' +
       (selectedRoute === null ? ' hidden' : '') + '>Show all routes</button></div><div class="route-list">' + details + '</div>' : '') + '</div>';
 }
 
@@ -557,8 +563,7 @@ function evaluationView() {
     plural(demand.orders.length, 'order') + ' covered by ' + plural(routing.routes.length, 'driver') + '</p></div>' +
     '<button type="button" class="secondary" id="export-scenario">' + icon('layers') + ' Download scenario JSON</button></div>' +
     '<div class="evaluation-grid"><div><span>Warehouse solver</span><strong>' + html(assignment.status) + '</strong></div><div><span>Driver solver</span><strong>' +
-    html(routing.status) + '</strong></div><div><span>Latest handover</span><strong>' +
-    number(Math.max(0, ...routing.routes.flatMap(route => route.etas))) + ' min</strong></div><div><span>Cost change</span><strong>' +
+    html(routing.status) + '</strong></div><div><span>Cost change</span><strong>' +
     money(routing.savings) + ' saved</strong></div></div>' + benchmark +
     '<p class="fineprint">The export contains inputs, assignments, road paths, travel times and cost assumptions. <a href="evaluation.json">View the bundled benchmark results</a>.</p></div>';
 }
