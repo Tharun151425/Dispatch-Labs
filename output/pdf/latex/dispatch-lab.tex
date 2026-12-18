@@ -1,0 +1,246 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{url}
+\begin{document}
+\title{Dispatch Lab: Warehouse Activation and Deadline-Constrained Parcel Routing in Bengaluru}
+\newcommand{\paperauthor}[2]{%
+  \makebox[0.325\textwidth]{\shortstack[c]{%
+    #1\\#2\\R.\ V.\ College of Engineering\\Bengaluru, India}}}
+\author{%
+\setlength{\tabcolsep}{2pt}\begin{tabular}{@{}ccc@{}}
+\paperauthor{Sunil S}{Department of Civil Engineering} &
+\paperauthor{Tharunkrishna M}{Computer Science \& Engineering} &
+\paperauthor{Surya Prakash Garplapati}{Computer Science \& Engineering}\\[0.9ex]
+\paperauthor{Sumukh S Raikar}{Computer Science \& Engineering} &
+\paperauthor{Vishruth M D}{Information Science \& Engineering} &
+\paperauthor{Parthav Pratim M}{Information Science \& Engineering}
+\end{tabular}}
+\maketitle
+\begin{abstract}
+Dispatch Lab is a classroom planning tool for activating warehouses and routing parcels on a directed Bengaluru road network. The planner first minimizes the number of active warehouses subject to available capacity, road reach, and individual order eligibility. It then fixes the assignment and minimizes the number of single-trip drivers subject to vehicle capacity and handover deadlines. The interface displays road paths, handover times, solver bounds, and an illustrative cost comparison. An evaluation using synthetic demand yielded full coverage in 70 of 144 cases. The warehouse minimum was proved in all 70 feasible cases and the conditional driver minimum in 44. In a separate interactive wave of 48 orders, consolidation reduced the driver count from 48 to 26 and road distance from 362.379 to 257.718 km. The last handover was completed at 23.9 minutes within a 25-minute promise. The experiments characterize the model under controlled assumptions and provide scenarios for classroom replay.
+\end{abstract}
+\begin{IEEEkeywords}
+Last-mile delivery, facility activation, vehicle routing, service deadlines, road networks, freight transportation.
+\end{IEEEkeywords}
+
+\section{Introduction}
+A short delivery promise constrains the warehouses that can serve each order and the stops that a driver can complete on one trip. These effects can call for different responses. Opening another warehouse can provide access to an uncovered stop or increase capacity in a crowded catchment. Sending another driver can split a route that would miss its last handover while leaving the warehouse allocation unchanged. A street map helps make those distinctions visible when the system also exposes preparation time, direction of travel, and the time spent handing over parcels.
+
+Dispatch Lab was developed for a Freight Transportation Systems and Logistics course. It models a single wave of orders released together. The operator activates a subset of candidate warehouses, allocates each order to one site, and sends one vehicle per driver on a closed tour. Every order must meet a common handover deadline. The driver may return after the deadline, and the return leg contributes to tour distance and paid time. Activation represents use for that wave, so the scenario excludes long-term site selection and capital costs.
+
+The two optimization stages expose different decisions to the student. The first finds a minimum number of warehouses and chooses among equal-count assignments using direct handover times. The second computes tours and bounds the number of drivers for that assignment. The browser connects these decisions to road paths, stop sequences, handover times, and trip costs. The following sections describe the implemented planning model, a factorial experiment, and a live classroom example using a separately generated wave.
+
+\section{Related Work}
+Toregas \emph{et al.} framed emergency facility placement as a set-covering problem with a service threshold \cite{toregas}. Dispatch Lab adopts a related coverage rule for warehouse--order pairs and adds parcel capacity and single-site assignment. A catchment describes which connections are available, while the solver determines which can be used simultaneously. In busy catchments, geographically close orders may need different warehouses because the first choice cannot absorb their combined parcel load.
+
+Dantzig and Ramser linked vehicle capacity to grouping and sequencing customer stops \cite{dantzig}. Clarke and Wright used savings from joining trips to guide consolidation \cite{clarke}, while Solomon studied route construction under service time windows \cite{solomon}. Dispatch Lab uses a fixed release time and a common upper bound on handover. A greedy comparison policy checks whether each insertion still fits all downstream deadlines. The optimization stage chooses arcs and propagates time and load on them.
+
+Shortest-path computation supplies directional travel data for both stages \cite{dijkstra}. Separating street paths from route sequencing lets each depot subproblem operate on a matrix of travel times between assigned orders. The Amazon Last Mile Routing Research Challenge dataset distinguishes route, stop, and package information \cite{merchan}. Dispatch Lab uses related levels of detail in its output. Its synthetic orders serve controlled comparisons on Bengaluru roads, and assessing operational accuracy would require local observations.
+
+\section{Study Area and Scenario Inputs}
+\subsection{Road network}
+The study extent spans approximately 12.76--13.20 degrees north and 77.37--77.85 degrees east. The bundled network uses an OpenStreetMap Karnataka extract from OpenStreetMap France with a Dec. 1, 2026 replication timestamp \cite{osm}. The largest strongly connected component has 345,447 nodes and 809,572 directed edges. Edge lengths reflect the road geometry and one-way directions constrain traversal. The extract omits turn restrictions, live closures, private roads, and service lanes. The rectangular boundary affects some detours that would pass outside the study area.
+
+The server stores sparse weighted road matrices and computes directed shortest paths. Let \(\delta_{uv}\) denote minimum road distance and \(t^0_{uv}\) minimum modeled normal-traffic time from \(u\) to \(v\). Distance decides reach and travel time schedules tours. The two minima can use different road paths. Normal travel time uses fixed speeds by road class. The peak traffic preset scales travel time by 1.45 before rounding each leg up to integer seconds. Reported route distance follows the reconstructed time-based paths.
+
+\subsection{Warehouse placement and demand}
+Users can choose planned locality locations, seeded variations of planned sites, a small Instamart sample, or map-picked pins. Locations snap to accessible road nodes. Manually placed warehouse pins must resolve to distinct nodes. The Instamart set contains five OpenStreetMap locations, three directory-reported locations, and three approximate locality centres. Installed capacity, booked load, and dispatch delay are simulated for all placements. The sample serves as a candidate arrangement for comparing the effect of location on coverage.
+
+Each order has a road node, a parcel load, and a service time. The seeded generator samples distinct accessible road nodes from eligible candidate catchments, excluding warehouse nodes. Generation checks distance, outbound time, and return access and allows up to two minutes for service. Simulated orders carry one or two parcel units and have a service time of 60, 90, or 120 seconds. The manual workflow accepts an address and a confirmed map pin. The pin supplies the network node for path calculation, while the address text helps identify the stop.
+
+The experiments freeze order locations, loads, and service times before applying different conditions. Generating a new wave under tighter conditions could select addresses closer to the warehouses and confound the effect of changing the deadline. Holding demand fixed lets students determine whether the original orders can still be covered and compare the corresponding plans.
+
+\section{Optimization Method}
+\subsection{Eligible pairs}
+Let \(H\) be candidate warehouses and \(I\) be orders. Warehouse \(h\) has capacity \(C_h\), booked load \(B_h\), and spare capacity \(S_h=C_h-B_h\). The modeled dispatch delay in seconds is
+\begin{equation}
+ a_h=\lceil b_h+\beta_h B_h/C_h\rceil ,
+\end{equation}
+where \(b_h\) is base preparation time and \(\beta_h\) scales the effect of activity. Order \(i\) has load \(q_i\) and service time \(s_i\). Under the traffic preset with travel times \(t_{uv}\), singleton handover from \(h\) occurs at \(e_{hi}=a_h+t_{hi}+s_i\). An eligible pair must satisfy \(\delta_{hi}\le R\), \(e_{hi}\le D\), and \(q_i\le S_h\), where \(R\) is the road-reach limit and \(D\) is the handover deadline. It also requires a return path. The resulting set \(E\) determines which assignments the solver can consider. A consolidated trip can cover more than \(R\) kilometres because it includes multiple stops and return travel.
+
+\subsection{Minimum warehouse activation}
+Binary variable \(y_h\) indicates warehouse activation and \(x_{hi}\) indicates assignment of order \(i\) to eligible warehouse \(h\). The problem is
+\begin{align}
+ \min \quad & W\sum_{h\in H}y_h+\sum_{(h,i)\in E} e_{hi}x_{hi}\\
+ \text{s.t.}\quad
+ &\sum_{h:(h,i)\in E}x_{hi}=1 && i\in I,\label{eq:cover}\\
+ &\sum_{i:(h,i)\in E}q_i x_{hi}\le S_h y_h && h\in H,\label{eq:capacity}\\
+ &\sum_{i:(h,i)\in E}x_{hi}\ge y_h && h\in H,\\
+ & x_{hi},y_h\in\{0,1\}. \nonumber
+\end{align}
+Weight \(W=D|I|+1\) exceeds the maximum feasible sum of singleton handover times. The objective therefore minimizes activated sites first and summed direct handover time second. Equation \eqref{eq:cover} requires full coverage, \eqref{eq:capacity} enforces available parcel capacity, and each active warehouse has at least one assignment. An order with an empty eligibility set makes full coverage impossible. Even with an eligible pair for every order, infeasibility can arise when orders share candidates with insufficient spare capacity. The implementation solves the integer model with OR-Tools CP-SAT \cite{ortools}.
+
+\subsection{Driver routes for a fixed assignment}
+At each active warehouse, a routing model contains its assigned orders and a depot node \(0\). Binary variables \(z_{ij}\) select route arcs. A multiple-circuit constraint provides one incoming and one outgoing arc at every order, permits several tours through the depot, and excludes cycles that avoid the depot. The driver count is the number of depot departures, \(\sum_j z_{0j}\). Each selected arc arriving at a customer propagates handover time \(T_j\) and cumulative delivered load \(L_j\):
+\begin{align}
+ z_{ij}=1 &\ \Rightarrow\ T_j=T_i+t_{ij}+s_j,\\
+ z_{ij}=1 &\ \Rightarrow\ L_j=L_i+q_j,\qquad j\ne0.
+\end{align}
+At departure \(T_0=a_h\) and \(L_0=0\). Each order has \(T_j\le D\) and \(L_j\le Q\), where vehicle capacity \(Q\) is eight units. Time propagation ends at the last handover. A feasible return arc is required and its travel time contributes to total tour duration.
+
+Each warehouse minimizes departures, its latest handover, and total travel and dispatch time, in that priority order. Integer weights preserve these priorities. Candidate arcs can be pruned if a lower-bound time check exceeds the deadline or two consecutive orders alone exceed load capacity. A greedy insertion plan provides a hint and is retained when search yields no better result. A starting driver lower bound is \(\lceil\sum_i q_i/Q\rceil\), which the solver objective bound can strengthen. Because the clusters are fixed, summing the individual counts and bounds gives the total count and a conditional lower bound. Matching totals certify the driver minimum for that assignment.
+
+Different minimum-warehouse assignments can group stops differently and require different numbers of tours. The first-stage tie-breaker selects for singleton handover time, so the driver certificate applies to the selected assignment. At a looser deadline, a newly feasible assignment may redistribute orders among warehouses and change the routing problem. Comparing counts therefore requires knowing which assignment produced each result.
+
+\section{System Implementation}
+The application serves a Leaflet map and browser controls from a local Python server. The default basemap uses packaged roads and contextual layers. The browser sends scenario inputs to the server, which computes eligible pairs, solves warehouse activation, and returns the assignment. The next request verifies that the assignment matches the current orders, warehouses, deadline, reach, and traffic before solving driver tours. Changed inputs invalidate dependent results.
+
+The workflow is to place warehouses, generate orders, assign warehouses, plan routes, and export the completed scenario report. A user can select a route and inspect the handover time at each stop. The interface relates a delivery promise to dispatch preparation, preceding service stops, and the road legs between them. Scenario JSON retains the inputs and supports replay on the same graph. The application can also download a separate scenario PDF with routes and outcome details.
+
+For \(A\) active warehouses, \(M\) driver-minutes, and \(K\) route kilometres, the default single-wave cost in Indian rupees (INR) is
+\begin{equation}
+ \widehat C=100A+90M/60+(100/40)K .
+\end{equation}
+The assumptions are INR 100 per active site, INR 90 per driver-hour, and INR 100 per litre at 40 km per litre. Driver time includes preparation, outbound travel, handovers, and return. Changing these assumptions affects the displayed estimate while retaining the original route objectives.
+
+\section{Evaluation}
+\subsection{Experimental protocol}
+The bundled experiment uses seeds 375, 804, and 1291 and wave sizes of 6, 30, 100, and 200 orders. Each wave is generated at a 20-minute reference promise under normal traffic using 16 planned warehouse candidates. The fixed orders are evaluated at 10, 20, and 30 minutes under normal and peak traffic and low and high warehouse activity. The road-reach limit is 5 km. Higher activity changes booked load while preserving installed capacities and site locations. The factorial design yields \(3\times4\times3\times2\times2=144\) runs.
+
+The evaluation records Python 3.12.10 and OR-Tools 9.15.6755. The warehouse model has an eight-second solver budget. The driver stage divides a nominal one-second budget among warehouses in proportion to assigned order count, with a 50 ms minimum at each site. That budget excludes route-matrix work and independent validation. The saved elapsed time begins after graph loading and demand generation and may benefit from warm caches. Among feasible cases its median is 1.24 seconds and its maximum is 6.37 seconds. Time-limited multithreaded runs can return different incumbents.
+
+The same-assignment singleton policy sends one driver per order from the optimized warehouse assignment. The earliest-eligible policy assigns each order in input order to the candidate with the earliest singleton handover and enough remaining capacity, then dispatches an individual driver. Its consolidated variant greedily inserts each stop where the increase in trip time is smallest among feasible positions, opening a new trip when needed. The first comparison isolates consolidation because the warehouse assignment is fixed. The earliest-eligible comparison varies both assignment and routing. Greedy assignment can leave orders unserved, so coverage must be considered before comparing costs.
+
+\subsection{Feasibility and driver certification}
+\begin{table}[t]
+\caption{Coverage and Driver Certificates by Delivery Deadline}
+\label{tab:deadline}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\hline
+Deadline & Runs & Infeasible & Full coverage & Driver proved\\
+\hline
+10 min & 48 & 48 & 0 & 0\\
+20 min & 48 & 22 & 26 & 18\\
+30 min & 48 & 4 & 44 & 26\\
+\hline
+Total & 144 & 74 & 70 & 44\\
+\hline
+\end{tabular}
+\end{table}
+\begin{table}[t]
+\caption{Proof Outcomes by Number of Orders}
+\label{tab:size}
+\centering
+\begin{tabular}{rrrrr}
+\hline
+Orders & Runs & Full coverage & Driver proved & Open gap\\
+\hline
+6 & 36 & 22 & 22 & 0\\
+30 & 36 & 18 & 18 & 0\\
+100 & 36 & 18 & 4 & 14\\
+200 & 36 & 12 & 0 & 12\\
+\hline
+\end{tabular}
+\end{table}
+Full coverage was feasible for 70 of 144 combinations, and all 70 proved the minimum warehouse count. Table~\ref{tab:deadline} shows that none of the tested waves could meet the 10-minute promise. Coverage increased to 26 of 48 runs at 20 minutes and 44 of 48 at 30 minutes. Peak traffic yielded 26 feasible runs of 72, versus 44 of 72 under normal traffic. Higher activity yielded 32 feasible runs of 72, versus 38 of 72 under low activity. The activity setting can influence eligibility through both available capacity and dispatch delay.
+
+All feasible waves with 6 or 30 orders certified the conditional driver minimum. At 100 orders, four of 18 did so, and the 12 feasible 200-order cases all had open driver gaps, as shown in Table~\ref{tab:size}. An open gap indicates that the returned tours meet constraints while the lower bound permits a smaller fleet for the same assignment. The evaluation therefore tracks objective proof and full coverage separately. Computation time and final bounds are especially relevant when a teacher selects a demonstration wave large enough to show consolidation but small enough to inspect the solver status.
+
+The evaluation checker verifies one assignment per order, warehouse reach and spare capacity, one visit per order, and vehicle load. It walks the returned geometry along outgoing road edges and independently reconstructs dispatch delay, travel times, handovers, and total duration. Small exact tests cover cases such as uncovered stops, stale assignments, one-way returns, and handovers exactly at the deadline. The independent checks assess consistency with the road and time assumptions of the planner.
+
+\subsection{A 200-order case}
+Table~\ref{tab:large} shows seed 1291 with a 20-minute deadline, normal traffic, and low activity. The proposed planner activates 16 sites and serves all 200 orders with 99 drivers. Earliest-eligible consolidation uses 104 drivers while same-assignment singleton delivery uses 200. The driver lower bound for the proposed assignment is 77. The five-driver difference relative to the greedy tours compares two achieved plans, while the gap of 22 between the incumbent and bound leaves the conditional minimum unresolved. The singleton comparison measures the effect of grouping orders served from the same warehouse.
+
+\begin{table}[t]
+\caption{Seed 1291 With 200 Orders and a 20-Minute Deadline}
+\label{tab:large}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrr}
+\hline
+Policy & Drivers & Distance (km) & Cost (INR)\\
+\hline
+Same-site singletons & 200 & 1297.966 & 10442.87\\
+Earliest-site greedy tours & 104 & 920.368 & 7957.67\\
+Two-stage planner & 99 & 864.071 & 7622.20\\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.86\textwidth]{figures/route-map.png}
+\caption{Dispatch Lab route map after planning the default 48-order wave. Map data copyright OpenStreetMap contributors.}
+\label{fig:map}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.86\textwidth]{figures/route-comparison.png}
+\caption{Application comparison for 48 orders served from the same 13 active warehouses. Distance and costs are rounded by the interface.}
+\label{fig:comparison}
+\end{figure*}
+
+\subsection{Paired sensitivity analysis}
+The factorial experiment allows a paired comparison by changing one setting while retaining the same seed, wave size, and remaining settings. Table~\ref{tab:pairs} counts the pairs that retain coverage or move between feasible and infeasible outcomes. The warehouse counts are certified on both sides of those comparisons.
+
+\begin{table}[t]
+\caption{Coverage Changes in Matched Scenario Pairs}
+\label{tab:pairs}
+\centering
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\hline
+Change & Pairs & Both feasible & Gain & Loss\\
+\hline
+20 to 30 min & 48 & 26 & 18 & 0\\
+Normal to peak traffic & 72 & 26 & 0 & 18\\
+Low to high activity & 72 & 32 & 0 & 6\\
+\hline
+\end{tabular}
+\end{table}
+
+All 26 pairs feasible at both 20 and 30 minutes retained the same minimum warehouse count. Nineteen used fewer drivers at 30 minutes, and seven used the same number. A looser deadline can therefore matter for route sequencing even where the warehouse activation count is insensitive to it. Those driver counts describe the available plans and can reflect both different assignments and gaps in the routing solve. They complement the warehouse results, whose minimum counts are proved.
+
+Of the 44 cases feasible in normal traffic, 18 lost full coverage under the peak multiplier. The 26 cases feasible in both traffic settings retained their minimum warehouse count. Nineteen used more drivers under peak traffic and seven used the same number. For the activity comparison, six waves lost coverage with higher booked loads. Among the 32 pairs feasible with either activity setting, 29 used the same number of warehouses and three required more at high activity. This comparison retains installed storage capacity at each site while reducing how much of it is available for the wave. The change in booked load also increases modeled dispatch time, so the effect combines capacity and time.
+
+\subsection{Aggregated policy comparison}
+Both the singleton and earliest-eligible consolidated policies covered every order on the 70 cases that admitted an optimized plan. Across these cases the same-assignment singleton policy used 4,872 driver trips, the earliest-eligible consolidated policy used 2,627, and the two-stage planner used 2,405. Relative to earliest-eligible consolidated tours, the two-stage planner's aggregate driver count was 8.5 percent lower and modeled kilometres fell by 6.9 percent. In a case-by-case driver comparison, the planner used fewer drivers in 40 cases, tied in 29, and used more in one. The aggregate counts weight the larger waves more heavily than the smaller waves. They measure modeled outcomes on the feasible subset of this experiment.
+
+The remaining driver gap is also sensitive to wave size. For the 14 feasible 100-order cases without a certificate, the incumbent exceeded the lower bound by one to five drivers. The corresponding range in the 12 feasible 200-order cases was 11 to 33 drivers. These gaps describe the distance between the solution carried into the interface and the available certificate. Recording both incumbent and bound allows a later run with a greater budget to distinguish a better plan from a tighter proof on an unchanged plan.
+
+\section{Interactive Demonstration}
+The application's default wave uses placement seed 375 and demand seed 842, with 48 orders and 16 planned warehouses. Under a 25-minute deadline and 5 km road reach, the warehouse model finds 60 eligible pairs and certifies that 13 sites are needed. Fig.~\ref{fig:map} shows the actual browser map after the routing stage. It includes candidate warehouses, delivery stops, and lines following the planned street paths. Some minor roads that carry routes are finer than the street detail shown in the overview.
+
+
+
+The singleton baseline sends 48 drivers from the same assigned warehouses. The optimized plan uses 26 drivers, proves the minimum for that assignment, and completes all 48 handovers by 23.9 minutes. The route distance falls by 104.661 km, approximately 28.9 percent, and the estimated wave cost falls from INR 3692.80 to INR 3025.00. The singleton baseline completes its last handover at 16.28 minutes. Consolidation uses part of that time margin to reduce departures and repeated travel. Fig.~\ref{fig:comparison} presents the comparison as displayed in the application.
+
+
+
+The same order wave also demonstrates the interaction between deadline and reach. Increasing the promise to 120 minutes with the original 5 km road reach leaves the minimum warehouse count at 13. At 120 minutes and 15 km reach, four warehouses suffice. More time alone leaves the original distance eligibility restriction in place. Increasing reach admits connections that let more orders share a site. In class, the instructor can first change only time and then widen reach while students track the newly eligible pairs.
+
+\section{Discussion and Limitations}
+The generator samples nodes that are reachable under a reference setting, so the stop pattern depends on the candidate network. The reported feasibility rates characterize the frozen scenarios and cannot establish service rates for Bengaluru parcels generally. The travel model applies a uniform peak multiplier and does not represent observed traffic variation by segment or time of day. A road-node destination also omits parking and building access. Operational use would require data on local routes, delivery events, and the accuracy of customer locations.
+
+The model treats installed capacity and booked load as fixed within a wave and uses a single vehicle capacity. It omits replenishment, multiple trips per driver, and release times that differ by order. Estimated costs represent one simulated operating wave. They can support classroom sensitivity analysis, for example by changing mileage with the routes held fixed, but they do not measure operator profit or actual fleet expense.
+
+A joint facility-routing comparison could test whether alternative minimum-warehouse assignments need fewer drivers and quantify the effect of fixing assignments early. Repeating the larger route problems at different time limits would show how often additional search improves the incumbent or tightens the lower bound. A study with local travel and handover observations could also replay tours under variable conditions to estimate the reliability of a given promise.
+
+\section{Conclusion}
+Dispatch Lab demonstrates warehouse activation and driver routing on a directed Bengaluru road network. Of 144 controlled synthetic cases, 70 admitted full coverage and certified a warehouse minimum. Forty-four also certified a driver minimum for the chosen assignment and 26 returned feasible tours with an open bound. The 48-order demonstration shows how consolidation reduces departures while using more of the handover time budget. Replaying the same demand under changed reach and deadline explains why loosening the promise may leave the warehouse count unchanged. The road map, exported scenarios, and route checks make these outcomes inspectable in class.
+
+% Start the references in the second column of the final page.
+\newpage
+\begin{thebibliography}{00}
+\raggedright
+\bibitem{toregas} C. Toregas, R. Swain, C. ReVelle, and L. Bergman, \textquotedblleft The location of emergency service facilities,\textquotedblright\ \emph{Operations Research}, vol. 19, no. 6, pp. 1363--1373, 1971, doi: 10.1287/opre.19.6.1363.
+\bibitem{dantzig} G. B. Dantzig and J. H. Ramser, \textquotedblleft The truck dispatching problem,\textquotedblright\ \emph{Management Science}, vol. 6, no. 1, pp. 80--91, 1959, doi: 10.1287/mnsc.6.1.80.
+\bibitem{clarke} G. Clarke and J. W. Wright, \textquotedblleft Scheduling of vehicles from a central depot to a number of delivery points,\textquotedblright\ \emph{Operations Research}, vol. 12, no. 4, pp. 568--581, 1964, doi: 10.1287/opre.12.4.568.
+\bibitem{solomon} M. M. Solomon, \textquotedblleft Algorithms for the vehicle routing and scheduling problems with time window constraints,\textquotedblright\ \emph{Operations Research}, vol. 35, no. 2, pp. 254--265, 1987, doi: 10.1287/opre.35.2.254.
+\bibitem{dijkstra} E. W. Dijkstra, \textquotedblleft A note on two problems in connexion with graphs,\textquotedblright\ \emph{Numerische Mathematik}, vol. 1, pp. 269--271, 1959, doi: 10.1007/BF01386390.
+\bibitem{merchan} D. Merch\'an \emph{et al.}, \textquotedblleft 2021 Amazon Last Mile Routing Research Challenge: Data Set,\textquotedblright\ \emph{Transportation Science}, vol. 58, no. 1, 2024, doi: 10.1287/trsc.2022.1173.
+\bibitem{osm} OpenStreetMap contributors, \textquotedblleft OpenStreetMap data,\textquotedblright\ Open Database License 1.0. [Online]. Available: \url{https://www.openstreetmap.org/copyright}.
+\bibitem{ortools} Google, \textquotedblleft Constraint optimization,\textquotedblright\ \emph{OR-Tools}. [Online]. Available: \url{https://developers.google.com/optimization/cp/}.
+\end{thebibliography}
+\end{document}
+
+
+
+
+
+
